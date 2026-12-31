@@ -329,14 +329,23 @@ function getAlivePlayers(room: InternalRoom): PlayerState[] {
   return room.players.filter((p) => p.alive);
 }
 
+function getMinPlayersToStart(room: InternalRoom): number {
+  return Math.max(2, room.winnerCount + 1);
+}
+
+function getInsufficientPlayersMessage(room: InternalRoom): string {
+  const minPlayers = getMinPlayersToStart(room);
+  return `Pemain kurang, butuh minimal ${minPlayers} pemain untuk ${room.winnerCount} pemenang`;
+}
+
 function areAllReady(room: InternalRoom): boolean {
   const connected = getConnectedPlayers(room);
-  return connected.length >= 2 && connected.every((p) => p.readyAudio);
+  const minPlayers = getMinPlayersToStart(room);
+  return connected.length >= minPlayers && connected.every((p) => p.readyAudio);
 }
 
 function closeRegistration(room: InternalRoom): void {
   if (room.phase !== 'LOBBY') return;
-  room.registrationClosed = true;
   room.lastActivityAt = Date.now();
   if (room.regTimer) {
     clearTimeout(room.regTimer);
@@ -344,13 +353,17 @@ function closeRegistration(room: InternalRoom): void {
   }
 
   const connected = getConnectedPlayers(room);
-  if (connected.length < 2) {
-    room.phase = 'WAITING_READY';
-    room.lastEventMessage = 'Minimal 2 pemain untuk mulai war kursi!';
+  const minPlayers = getMinPlayersToStart(room);
+  if (connected.length < minPlayers) {
+    // Keep registration open so more players can join until minimum requirement is met
+    room.registrationClosed = false;
+    room.phase = 'LOBBY';
+    room.lastEventMessage = getInsufficientPlayersMessage(room);
     broadcast(room, { type: 'ROOM_UPDATED', room: serializeRoom(room) });
     return;
   }
 
+  room.registrationClosed = true;
   if (areAllReady(room)) {
     startMatch(room);
   } else {
@@ -363,18 +376,20 @@ function closeRegistration(room: InternalRoom): void {
 function startMatch(room: InternalRoom, forceAllConnected = false): void {
   clearTimers(room);
   room.lastActivityAt = Date.now();
-  room.registrationClosed = true;
 
+  const minPlayers = getMinPlayersToStart(room);
   const participants = forceAllConnected
     ? room.players.filter((p) => p.connected)
     : room.players.filter((p) => p.connected && p.readyAudio);
-  if (participants.length < 2) {
-    room.phase = 'WAITING_READY';
-    room.lastEventMessage = 'Menunggu minimal 2 pemain untuk mulai!';
+  if (participants.length < minPlayers) {
+    room.registrationClosed = false;
+    room.phase = 'LOBBY';
+    room.lastEventMessage = getInsufficientPlayersMessage(room);
     broadcast(room, { type: 'ROOM_UPDATED', room: serializeRoom(room) });
     return;
   }
 
+  room.registrationClosed = true;
   for (const p of room.players) {
     const isIn = forceAllConnected ? p.connected : p.connected && p.readyAudio;
     p.alive = isIn;
@@ -566,15 +581,46 @@ function resolveRound(room: InternalRoom): void {
 
 function finishMatch(room: InternalRoom): void {
   clearTimers(room);
-  const alive = getAlivePlayers(room);
-  if (alive.length === 1) {
-    alive[0].winnerRank = 1;
-  } else if (alive.length > 1) {
-    alive.forEach((p, idx) => {
-      if (idx + 1 <= room.effectiveWinnerCount) {
-        p.winnerRank = idx + 1;
+  const targetWinners = Math.min(room.winnerCount, room.players.length);
+
+  // Deduplicate any pre-assigned ranks first
+  const usedRanks = new Set<number>();
+  for (const p of room.players) {
+    if (p.winnerRank !== null) {
+      if (p.winnerRank >= 1 && p.winnerRank <= targetWinners && !usedRanks.has(p.winnerRank)) {
+        usedRanks.add(p.winnerRank);
+      } else {
+        p.winnerRank = null;
       }
-    });
+    }
+  }
+
+  // Surviving player(s) take the top remaining rank(s) starting from 1
+  const alive = getAlivePlayers(room);
+  for (const p of alive) {
+    if (p.winnerRank !== null) continue;
+    for (let rank = 1; rank <= targetWinners; rank++) {
+      if (!usedRanks.has(rank)) {
+        p.winnerRank = rank;
+        usedRanks.add(rank);
+        break;
+      }
+    }
+  }
+
+  // Guarantee EVERY rank 1..targetWinners is assigned (backfill from most recently eliminated players)
+  const missingRanks: number[] = [];
+  for (let rank = 1; rank <= targetWinners; rank++) {
+    if (!usedRanks.has(rank)) missingRanks.push(rank);
+  }
+  if (missingRanks.length > 0) {
+    const unrankedEliminated = room.players
+      .filter((p) => p.winnerRank === null)
+      .sort((a, b) => (b.eliminatedRound ?? 0) - (a.eliminatedRound ?? 0));
+    for (let i = 0; i < missingRanks.length && i < unrankedEliminated.length; i++) {
+      unrankedEliminated[i].winnerRank = missingRanks[i];
+      usedRanks.add(missingRanks[i]);
+    }
   }
 
   room.phase = 'FINISHED';
@@ -587,9 +633,9 @@ function finishMatch(room: InternalRoom): void {
   room.lastEventMessage = 'ROOM SELESAI';
   room.lastActivityAt = Date.now();
 
-  // Save winner record to history for Owner Panel
+  // Save complete ordered winner record to history for Owner Panel
   const rankedWinners: WinnerEntry[] = room.players
-    .filter((p) => p.winnerRank !== null && p.winnerRank >= 1)
+    .filter((p) => p.winnerRank !== null && p.winnerRank >= 1 && p.winnerRank <= room.winnerCount)
     .sort((a, b) => (a.winnerRank ?? 99) - (b.winnerRank ?? 99))
     .slice(0, room.winnerCount)
     .map((p) => ({
@@ -1341,8 +1387,12 @@ async function startServer() {
       if (msg.type === 'START_GAME' || msg.type === 'CLOSE_REGISTRATION') {
         if (!player.isHost) return;
         if (room.phase !== 'LOBBY' && room.phase !== 'WAITING_READY') return;
-        if (getConnectedPlayers(room).length < 2) {
-          sendTo(ws, { type: 'ERROR', message: 'Minimal butuh 2 pemain buat mulai!' });
+        const minPlayers = getMinPlayersToStart(room);
+        if (getConnectedPlayers(room).length < minPlayers) {
+          const notice = getInsufficientPlayersMessage(room);
+          room.lastEventMessage = notice;
+          broadcast(room, { type: 'ROOM_UPDATED', room: serializeRoom(room) });
+          sendTo(ws, { type: 'ERROR', message: notice });
           return;
         }
         startMatch(room, true);

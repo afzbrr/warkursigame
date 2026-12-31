@@ -1065,15 +1065,15 @@ export function WarKursi3DRoom({
             </div>
           )}
 
-          {/* Waiting sticker when only 1 player */}
-          {room.players.length < 2 && (
-            <div className="pointer-events-none absolute top-[50%] left-1/2 -translate-x-1/2 -translate-y-1/2 z-30 flex flex-col items-center gap-1.5">
-              <div className="font-poster text-[22px] leading-tight text-[#050814] bg-[#FFD600] border-[4px] border-[#050814] rounded-2xl px-4 py-1.5 shadow-[5px_5px_0_#050814] -rotate-3 text-center whitespace-nowrap">
-                NUNGGU LAWAN DULU...
+          {/* Waiting notice when fewer players than winnerCount + 1 */}
+          {connectedPlayers.length < Math.max(2, room.winnerCount + 1) && (
+            <div className="pointer-events-none absolute top-[50%] left-1/2 -translate-x-1/2 -translate-y-1/2 z-30 flex flex-col items-center gap-1.5 w-[88%] max-w-[330px]">
+              <div className="font-poster text-[16px] leading-snug text-[#050814] bg-[#FFD600] border-[3px] border-[#050814] rounded-2xl px-4 py-2 shadow-[4px_4px_0_#050814] text-center">
+                {`Pemain kurang, butuh minimal ${Math.max(2, room.winnerCount + 1)} pemain untuk ${room.winnerCount} pemenang`}
               </div>
               {isHost && (
-                <div className="sticker-tag bg-[#081D52] text-white px-2.5 py-0.5 rounded-lg text-[10px] rotate-1">
-                  Tap + BOT TES buat coba di preview!
+                <div className="sticker-tag bg-[#081D52] text-white px-2.5 py-0.5 rounded-lg text-[10px]">
+                  Tap + BOT TES buat tambah pemain!
                 </div>
               )}
             </div>
@@ -1091,7 +1091,7 @@ export function WarKursi3DRoom({
                   <UserPlus size={16} strokeWidth={3} />
                   <span>+ BOT TES</span>
                 </button>
-                {connectedPlayers.length >= 2 && (
+                {connectedPlayers.length >= Math.max(2, room.winnerCount + 1) && (
                   <button
                     type="button"
                     onClick={onStartGame}
