@@ -1,0 +1,6 @@
+{
+  "name": "WAR KURSI GAME",
+  "description": "Game rebutan kursi online multiplayer bergaya game show TV Indonesia. Musik berhenti, jangan sampai berdiri!",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
