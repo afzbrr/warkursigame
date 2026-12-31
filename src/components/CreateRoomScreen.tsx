@@ -61,16 +61,94 @@ export function CreateRoomScreen({
     }
 
     const controller = new AbortController();
+    const parseItunesResults = (results: unknown): MusicTrack[] => {
+      if (!Array.isArray(results)) return [];
+      const tracks: MusicTrack[] = [];
+      for (const raw of results) {
+        const item = raw as {
+          trackId?: number;
+          trackName?: string;
+          artistName?: string;
+          artworkUrl100?: string;
+          artworkUrl60?: string;
+          previewUrl?: string;
+          trackTimeMillis?: number;
+        };
+        if (!item?.trackName || !item?.artistName || !item?.previewUrl) continue;
+        if (!item.previewUrl.startsWith('https://')) continue;
+        const rawArt = item.artworkUrl100 || item.artworkUrl60 || '';
+        const hiResArt = rawArt.startsWith('https://')
+          ? rawArt.replace('100x100bb', '300x300bb').replace('60x60bb', '300x300bb')
+          : '';
+        tracks.push({
+          trackId: String(item.trackId ?? `${item.trackName}-${item.artistName}`),
+          trackName: item.trackName,
+          artistName: item.artistName,
+          artworkUrl: hiResArt,
+          previewUrl: item.previewUrl,
+          durationMs: typeof item.trackTimeMillis === 'number' ? item.trackTimeMillis : 30000,
+          previewDurationSec: 29.8,
+        });
+      }
+      return tracks;
+    };
+
+    const fetchDirectItunes = async (country?: string): Promise<MusicTrack[]> => {
+      const params = new URLSearchParams({
+        term: trimmed,
+        media: 'music',
+        entity: 'song',
+        limit: '15',
+      });
+      if (country) params.set('country', country);
+      const directRes = await fetch(`https://itunes.apple.com/search?${params.toString()}`, {
+        signal: controller.signal,
+      });
+      if (!directRes.ok) return [];
+      const directData = (await directRes.json()) as { results?: unknown };
+      return parseItunesResults(directData.results);
+    };
+
     const timer = window.setTimeout(async () => {
       setIsSearching(true);
       setSearchError(null);
       try {
-        const res = await fetch(`/api/music/search?q=${encodeURIComponent(trimmed)}`, {
-          signal: controller.signal,
-        });
-        if (!res.ok) throw new Error('Gagal mencari lagu');
-        const data = (await res.json()) as { tracks?: MusicTrack[] };
-        const list = Array.isArray(data.tracks) ? data.tracks : [];
+        let list: MusicTrack[] = [];
+
+        // 1. Try server/Vercel proxy first
+        try {
+          const res = await fetch(`/api/music/search?q=${encodeURIComponent(trimmed)}`, {
+            signal: controller.signal,
+          });
+          const contentType = res.headers.get('content-type') || '';
+          if (res.ok && contentType.includes('application/json')) {
+            const data = (await res.json()) as { tracks?: MusicTrack[] };
+            if (Array.isArray(data.tracks)) {
+              list = data.tracks;
+            }
+          }
+        } catch (err) {
+          if ((err as Error).name === 'AbortError') throw err;
+          // Fall through cleanly to direct iTunes HTTPS search
+        }
+
+        // 2. Reliable client-side fallback (works on static Vercel/CDN deploys too)
+        if (list.length === 0) {
+          const idTracks = await fetchDirectItunes('ID');
+          list = idTracks;
+          if (list.length < 6) {
+            const globalTracks = await fetchDirectItunes();
+            const seen = new Set(list.map((t) => t.trackId));
+            for (const gt of globalTracks) {
+              if (!seen.has(gt.trackId)) {
+                list.push(gt);
+                seen.add(gt.trackId);
+              }
+            }
+          }
+          list = list.slice(0, 15);
+        }
+
         setSearchResults(list);
         if (list.length === 0) {
           setSearchError('Lagu tidak ketemu. Coba kata kunci lain!');

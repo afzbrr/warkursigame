@@ -16,7 +16,7 @@ import {
   Trash2,
   X,
 } from 'lucide-react';
-import type { RoomState } from '../shared/types.ts';
+import { PUBLIC_APP_URL, type RoomState } from '../shared/types.ts';
 import {
   buildChair3D,
   buildPlayerMarker3D,
@@ -108,7 +108,7 @@ export function WarKursi3DRoom({
     ? Math.max(0, room.players.length - 1)
     : Math.max(1, room.chairs.length);
 
-  const shareUrl = `${window.location.origin}/${room.code}`;
+  const shareUrl = `${PUBLIC_APP_URL}/${room.code}`;
   const shareText = `Ayo rebutan kursi di WAR KURSI GAME! Masuk ruangan:\n${shareUrl}`;
   const waHref = `https://wa.me/?text=${encodeURIComponent(shareText)}`;
 
@@ -882,7 +882,7 @@ export function WarKursi3DRoom({
 
       {/* Subtle dark veil when FINISHED so floating winner rows pop cleanly */}
       {isFinished && (
-        <div className="pointer-events-none absolute inset-0 z-10 bg-[#030b24]/45" aria-hidden="true" />
+        <div className="pointer-events-none absolute inset-0 z-10 bg-[#030b24]/52" aria-hidden="true" />
       )}
 
       {/* Confetti burst overlay on round elimination */}

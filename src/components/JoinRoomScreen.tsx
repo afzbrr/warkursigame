@@ -150,6 +150,41 @@ export function JoinRoomScreen({
     }
   };
 
+  const isFinishedRoom = preview?.phase === 'FINISHED';
+
+  if (isFinishedRoom) {
+    return (
+      <div className="flex flex-col min-h-dvh w-full px-4 py-6 items-center justify-center">
+        <div className="poster-panel p-5 w-full max-w-[340px] flex flex-col items-center gap-4 text-center">
+          <div className="sticker-tag bg-[#E60012] text-white h-[30px] px-3 rounded-lg text-[11px] flex items-center -rotate-[1.5deg]">
+            <span>ROOM SELESAI</span>
+          </div>
+          <h1
+            className="font-poster text-[26px] leading-tight text-[#FFD600]"
+            style={{
+              WebkitTextStroke: '2px #050814',
+              paintOrder: 'stroke fill',
+              textShadow: '2px 2px 0 #E60012',
+            }}
+          >
+            ROOM SUDAH SELESAI
+          </h1>
+          <p className="text-[13px] font-semibold text-white/85 leading-snug">
+            Room <span className="text-[#FFD600] font-bold">{preview?.roomName || preview?.code}</span> sudah berakhir dan tidak bisa dimasuki atau dimainkan lagi.
+          </p>
+          <button
+            type="button"
+            onClick={onBack}
+            className="btn-chunky btn-chunky-blue w-[70%] h-[50px] text-[16px] rounded-xl mt-1"
+          >
+            <ArrowLeft size={17} strokeWidth={3} />
+            <span>KEMBALI</span>
+          </button>
+        </div>
+      </div>
+    );
+  }
+
   return (
     <div className="flex flex-col min-h-dvh w-full px-4 pt-3 pb-6">
       <div className="flex items-center gap-2.5 mb-4">

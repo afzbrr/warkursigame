@@ -564,83 +564,80 @@ body,
   }
   100% {
     opacity: 1;
-    transform: scale(1) rotate(-3deg);
+    transform: scale(1) rotate(-1.5deg);
   }
 }
 
 @keyframes winner-title-wobble {
   0%, 100% {
-    transform: rotate(-3deg) scale(1);
+    transform: rotate(-1.5deg) scale(1);
   }
   50% {
-    transform: rotate(-1deg) scale(1.035);
+    transform: rotate(1deg) scale(1.02);
   }
 }
 
 .animate-winner-title {
   animation:
-    winner-title-zoom 520ms cubic-bezier(0.16, 1, 0.3, 1) both,
-    winner-title-wobble 2.8s ease-in-out 550ms infinite;
+    winner-title-zoom 460ms cubic-bezier(0.16, 1, 0.3, 1) both,
+    winner-title-wobble 3s ease-in-out 500ms infinite;
 }
 
 @keyframes winner-row-slide-left {
   0% {
     opacity: 0;
-    transform: translateX(-85px) scale(0.84) rotate(-4deg);
+    transform: translateX(-28px) scale(0.92) rotate(-1.8deg);
   }
   65% {
     opacity: 1;
-    transform: translateX(10px) scale(1.03) rotate(1deg);
+    transform: translateX(4px) scale(1.015) rotate(0.6deg);
   }
   100% {
     opacity: 1;
-    transform: translateX(0) scale(1) rotate(-1.2deg);
+    transform: translateX(0) scale(1) rotate(-1deg);
   }
 }
 
 @keyframes winner-row-slide-right {
   0% {
     opacity: 0;
-    transform: translateX(85px) scale(0.84) rotate(4deg);
+    transform: translateX(28px) scale(0.92) rotate(1.8deg);
   }
   65% {
     opacity: 1;
-    transform: translateX(-10px) scale(1.03) rotate(-1deg);
+    transform: translateX(-4px) scale(1.015) rotate(-0.6deg);
   }
   100% {
     opacity: 1;
-    transform: translateX(0) scale(1) rotate(1.2deg);
+    transform: translateX(0) scale(1) rotate(1deg);
   }
 }
 
 @keyframes winner-juara1-slam {
   0% {
     opacity: 0;
-    transform: scale(1.85) rotate(-6deg);
+    transform: scale(1.18) rotate(-2deg);
   }
-  50% {
+  55% {
     opacity: 1;
-    transform: scale(0.92) rotate(0.5deg);
-  }
-  75% {
-    transform: scale(1.06) rotate(-2deg);
+    transform: scale(0.97) rotate(0.5deg);
   }
   100% {
     opacity: 1;
-    transform: scale(1) rotate(-1.5deg);
+    transform: scale(1) rotate(-1deg);
   }
 }
 
 .animate-winner-left {
-  animation: winner-row-slide-left 480ms cubic-bezier(0.22, 1, 0.36, 1) both;
+  animation: winner-row-slide-left 440ms cubic-bezier(0.22, 1, 0.36, 1) both;
 }
 
 .animate-winner-right {
-  animation: winner-row-slide-right 480ms cubic-bezier(0.22, 1, 0.36, 1) both;
+  animation: winner-row-slide-right 440ms cubic-bezier(0.22, 1, 0.36, 1) both;
 }
 
 .animate-juara1-slam {
-  animation: winner-juara1-slam 560ms cubic-bezier(0.16, 1, 0.3, 1) both;
+  animation: winner-juara1-slam 500ms cubic-bezier(0.16, 1, 0.3, 1) both;
 }
 
 @keyframes gold-shimmer {

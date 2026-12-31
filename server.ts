@@ -1148,6 +1148,11 @@ async function startServer() {
       return;
     }
 
+    if (room.phase === 'FINISHED') {
+      res.status(409).json({ error: 'ROOM SUDAH SELESAI', finished: true });
+      return;
+    }
+
     const body = req.body as Record<string, unknown>;
     const deviceId = sanitizeText(body?.deviceId, 80);
 
@@ -1163,11 +1168,6 @@ async function startServer() {
         });
         return;
       }
-    }
-
-    if (room.phase === 'FINISHED') {
-      res.status(409).json({ error: 'Room ini sudah selesai dimainkan!' });
-      return;
     }
 
     if (room.registrationClosed || room.phase !== 'LOBBY') {
@@ -1442,7 +1442,7 @@ async function startServer() {
       if (msg.type === 'PLAY_AGAIN') {
         sendTo(ws, {
           type: 'ERROR',
-          message: 'Room ini sudah selesai!',
+          message: 'ROOM SUDAH SELESAI',
         });
         return;
       }

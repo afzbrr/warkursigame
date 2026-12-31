@@ -163,3 +163,5 @@ export const PLAYER_COLORS: Array<{ body: string; accent: string }> = [
 ];
 
 export const CREATOR_WATERMARK = 'web dibuat oleh faiz +3721 @istamina';
+export const PUBLIC_APP_URL = 'https://warkursigame.vercel.app';
+
