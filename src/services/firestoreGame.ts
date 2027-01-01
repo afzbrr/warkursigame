@@ -1,6 +1,5 @@
 import {
   collection,
-  deleteDoc,
   doc,
   getDoc,
   getDocs,
@@ -9,6 +8,7 @@ import {
   orderBy,
   query,
   runTransaction,
+  serverTimestamp,
   setDoc,
   updateDoc,
   writeBatch,
@@ -33,7 +33,6 @@ const ROUND_INTRO_MS = 2200;
 const GRAB_DEADLINE_MS = 5500;
 const ROUND_RESULT_MS = 2400;
 
-const BOT_NAMES = ['Budi', 'Siti', 'Raka', 'Dewi', 'Agus', 'Nina', 'Tono', 'Lila', 'Joko', 'Tari'];
 
 function makeId(prefix = ''): string {
   const rand =
@@ -357,7 +356,10 @@ export async function fetchRoomPreview(
     try {
       const claimSnap = await getDoc(doc(db, 'rooms', code, 'devices', cleanDeviceId));
       if (claimSnap.exists()) {
-        alreadyJoinedName = (claimSnap.data() as { playerName?: string }).playerName || null;
+        const claim = claimSnap.data() as { playerName?: string; claimedAt?: number };
+        if ((claim.claimedAt ?? 0) >= (data.createdAt ?? 0)) {
+          alreadyJoinedName = claim.playerName || null;
+        }
       }
     } catch {
       // ignore claim probe error
@@ -428,17 +430,19 @@ export async function joinRoomInFirestore(params: {
   const deviceRef = doc(db, 'rooms', code, 'devices', cleanDeviceId);
   const deviceSnap = await getDoc(deviceRef).catch(() => null);
   if (deviceSnap && deviceSnap.exists()) {
-    const claim = deviceSnap.data() as { playerId: string; playerName: string };
-    throw new JoinRoomError(
-      `Perangkat / HP ini sudah terdaftar sebagai "${claim.playerName}". 1 perangkat cuma bisa 1 nama!`,
-      {
-        existingSession: {
-          room: toRoomState(roomDoc, existingPlayers),
-          playerId: claim.playerId,
-          playerName: claim.playerName,
-        },
-      }
-    );
+    const claim = deviceSnap.data() as { playerId: string; playerName: string; claimedAt?: number };
+    if ((claim.claimedAt ?? 0) >= (roomDoc.createdAt ?? 0)) {
+      throw new JoinRoomError(
+        `Perangkat / HP ini sudah terdaftar sebagai "${claim.playerName}". 1 perangkat cuma bisa 1 nama!`,
+        {
+          existingSession: {
+            room: toRoomState(roomDoc, existingPlayers),
+            playerId: claim.playerId,
+            playerName: claim.playerName,
+          },
+        }
+      );
+    }
   }
 
   if (roomDoc.registrationClosed || roomDoc.phase !== 'LOBBY') {
@@ -570,86 +574,6 @@ export async function markPlayerReadyAudio(code: string, playerId: string): Prom
   }
 }
 
-export async function addBotInFirestore(code: string): Promise<void> {
-  const roomRef = doc(db, 'rooms', code);
-  const [roomSnap, playersSnap] = await Promise.all([
-    getDoc(roomRef),
-    getDocs(query(collection(db, 'rooms', code, 'players'), limit(60))),
-  ]);
-  if (!roomSnap.exists()) return;
-  const roomDoc = roomSnap.data() as RoomDoc;
-  if (roomDoc.phase !== 'LOBBY' && roomDoc.phase !== 'WAITING_READY') return;
-
-  const existingPlayers = playersSnap.docs.map((d) => d.data() as PlayerState);
-  if (existingPlayers.length >= roomDoc.maxPlayers) {
-    throw new Error(`Room sudah penuh (maksimal ${roomDoc.maxPlayers} peserta)!`);
-  }
-
-  const usedNames = new Set(existingPlayers.map((p) => p.name.toLowerCase()));
-  const botBase =
-    BOT_NAMES.find((n) => !usedNames.has(n.toLowerCase())) ||
-    `Bot${existingPlayers.filter((p) => p.isBot).length + 1}`;
-  const finalName = makeUniqueName(
-    existingPlayers.map((p) => p.name),
-    botBase
-  );
-  const botId = makeId('bot');
-  const colorPick = PLAYER_COLORS[existingPlayers.length % PLAYER_COLORS.length];
-  const now = Date.now();
-
-  const bot: PlayerState = {
-    id: botId,
-    name: finalName,
-    color: colorPick.body,
-    accentColor: colorPick.accent,
-    isHost: false,
-    isBot: true,
-    connected: true,
-    readyAudio: true,
-    alive: true,
-    chairIndex: null,
-    eliminatedRound: null,
-    winnerRank: null,
-    joinedAt: now,
-    orbitAngleOffset: existingPlayers.length * 0.5,
-  };
-
-  try {
-    const batch = writeBatch(db);
-    batch.set(doc(db, 'rooms', code, 'players', botId), bot);
-    batch.update(roomRef, {
-      playerCount: existingPlayers.length + 1,
-      lastEventMessage: `${finalName} bergabung sebagai bot tes!`,
-      updatedAt: now,
-    });
-    await batch.commit();
-  } catch (err) {
-    handleFirestoreError(err, OperationType.WRITE, `rooms/${code}/players/${botId}`);
-  }
-}
-
-export async function clearBotsInFirestore(code: string): Promise<void> {
-  const roomRef = doc(db, 'rooms', code);
-  const playersSnap = await getDocs(query(collection(db, 'rooms', code, 'players'), limit(60)));
-  const bots = playersSnap.docs.filter((d) => Boolean((d.data() as PlayerState).isBot));
-  if (bots.length === 0) return;
-
-  const remainingCount = Math.max(0, playersSnap.size - bots.length);
-  try {
-    const batch = writeBatch(db);
-    for (const botDoc of bots) {
-      batch.delete(botDoc.ref);
-    }
-    batch.update(roomRef, {
-      playerCount: remainingCount,
-      lastEventMessage: 'Bot tes dihapus dari ruangan.',
-      updatedAt: Date.now(),
-    });
-    await batch.commit();
-  } catch (err) {
-    handleFirestoreError(err, OperationType.DELETE, `rooms/${code}/players`);
-  }
-}
 
 export async function tapChairTransaction(
   code: string,
@@ -837,18 +761,6 @@ export async function hostStopMusicAndStartGrab(code: string): Promise<void> {
   });
 }
 
-export async function hostBotPickChair(code: string, botId: string, botName: string): Promise<boolean> {
-  const roomRef = doc(db, 'rooms', code);
-  const snap = await getDoc(roomRef);
-  if (!snap.exists()) return false;
-  const roomDoc = snap.data() as RoomDoc;
-  if (roomDoc.phase !== 'GRAB_CHAIRS') return false;
-  const openChairs = roomDoc.chairs.filter((c) => c.takenByPlayerId === null);
-  if (openChairs.length === 0) return false;
-  const pick = openChairs[Math.floor(Math.random() * openChairs.length)];
-  const result = await tapChairTransaction(code, botId, botName, pick.index);
-  return Boolean(result.allTaken);
-}
 
 export async function hostResolveRound(code: string): Promise<void> {
   const roomRef = doc(db, 'rooms', code);
@@ -1052,8 +964,39 @@ export async function hostAdvanceOrFinish(code: string): Promise<void> {
 }
 
 // =========================================================================
-// OWNER PANEL ACTIONS (ENFORCED BY GOOGLE AUTH + FIRESTORE RULES)
+// OWNER PANEL ACTIONS (VERIFIED BY SALTED SHA-256 PROOF + FIRESTORE RULES)
 // =========================================================================
+export async function deriveOwnerProof(passcode: string): Promise<string> {
+  const bytes = new TextEncoder().encode(`warkursi-owner-v1:${passcode}`);
+  const hashBuffer = await crypto.subtle.digest('SHA-256', bytes);
+  return Array.from(new Uint8Array(hashBuffer))
+    .map((b) => b.toString(16).padStart(2, '0'))
+    .join('');
+}
+
+export async function verifyOwnerPasscode(passcode: string): Promise<string> {
+  const trimmed = passcode.trim();
+  if (!trimmed) {
+    throw new Error('Masukkan sandi owner dulu!');
+  }
+  const proof = await deriveOwnerProof(trimmed);
+  try {
+    await setDoc(doc(db, 'meta', 'ownerUnlock'), {
+      proof,
+      at: serverTimestamp(),
+    });
+    return proof;
+  } catch (err) {
+    const code = (err as { code?: string })?.code || '';
+    const msg = err instanceof Error ? err.message : String(err);
+    console.error('verifyOwnerPasscode error:', code, msg);
+    if (code === 'permission-denied' || msg.includes('permission-denied') || msg.includes('Missing or insufficient permissions')) {
+      throw new Error('Sandi owner salah!');
+    }
+    throw new Error('Gagal memverifikasi sandi owner. Coba lagi!');
+  }
+}
+
 export async function fetchOwnerDashboardFromFirestore(): Promise<OwnerDashboardData> {
   try {
     const [metaSnap, roomsSnap, histSnap] = await Promise.all([
@@ -1098,15 +1041,15 @@ export async function fetchOwnerDashboardFromFirestore(): Promise<OwnerDashboard
   }
 }
 
-export async function ownerDeleteRoom(code: string): Promise<void> {
+export async function ownerDeleteRoom(code: string, ownerProof: string): Promise<void> {
   try {
-    const [playersSnap, devicesSnap] = await Promise.all([
-      getDocs(query(collection(db, 'rooms', code, 'players'), limit(60))),
-      getDocs(query(collection(db, 'rooms', code, 'devices'), limit(60))),
-    ]);
+    const playersSnap = await getDocs(query(collection(db, 'rooms', code, 'players'), limit(60)));
     const batch = writeBatch(db);
+    batch.set(doc(db, 'meta', 'ownerUnlock'), {
+      proof: ownerProof,
+      at: serverTimestamp(),
+    });
     for (const p of playersSnap.docs) batch.delete(p.ref);
-    for (const dev of devicesSnap.docs) batch.delete(dev.ref);
     batch.delete(doc(db, 'rooms', code));
     await batch.commit();
   } catch (err) {
@@ -1114,28 +1057,41 @@ export async function ownerDeleteRoom(code: string): Promise<void> {
   }
 }
 
-export async function ownerResetAllRooms(): Promise<number> {
+export async function ownerResetAllRooms(ownerProof: string): Promise<number> {
   const snap = await getDocs(query(collection(db, 'rooms'), limit(50)));
   for (const d of snap.docs) {
-    await ownerDeleteRoom(d.id);
+    await ownerDeleteRoom(d.id, ownerProof);
   }
   return snap.size;
 }
 
-export async function ownerResetWinners(): Promise<void> {
+export async function ownerResetWinners(ownerProof: string): Promise<void> {
   try {
     const snap = await getDocs(query(collection(db, 'winnerHistory'), limit(50)));
+    if (snap.empty) return;
+    const batch = writeBatch(db);
+    batch.set(doc(db, 'meta', 'ownerUnlock'), {
+      proof: ownerProof,
+      at: serverTimestamp(),
+    });
     for (const d of snap.docs) {
-      await deleteDoc(d.ref);
+      batch.delete(d.ref);
     }
+    await batch.commit();
   } catch (err) {
     handleFirestoreError(err, OperationType.DELETE, 'winnerHistory');
   }
 }
 
-export async function ownerResetLinks(): Promise<void> {
+export async function ownerResetLinks(ownerProof: string): Promise<void> {
   try {
-    await setDoc(doc(db, 'meta', 'state'), { nextLinkNumber: 1 });
+    const batch = writeBatch(db);
+    batch.set(doc(db, 'meta', 'ownerUnlock'), {
+      proof: ownerProof,
+      at: serverTimestamp(),
+    });
+    batch.set(doc(db, 'meta', 'state'), { nextLinkNumber: 1 });
+    await batch.commit();
   } catch (err) {
     handleFirestoreError(err, OperationType.WRITE, 'meta/state');
   }

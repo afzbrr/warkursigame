@@ -21,6 +21,25 @@ service cloud.firestore {
         && request.auth.token.email_verified == true
         && request.auth.token.email == 'aldyfaizafzbr18@gmail.com';
     }
+    function hasOwnerProof(proof) {
+      return proof is string
+        && proof.size() == 64
+        && hashing.sha256(proof).toHexString().lower() == '3d2af515064375a2735a86d507a20b9645bc1d05a918d7f3df059f3fa5e722cb';
+    }
+    function isValidOwnerUnlock(data) {
+      return data.keys().hasAll(['proof', 'at'])
+        && data.keys().hasOnly(['proof', 'at'])
+        && data.at == request.time
+        && hasOwnerProof(data.proof);
+    }
+    function hasOwnerUnlockBatch() {
+      return existsAfter(/databases/$(database)/documents/meta/ownerUnlock)
+        && getAfter(/databases/$(database)/documents/meta/ownerUnlock).data.at == request.time
+        && hasOwnerProof(getAfter(/databases/$(database)/documents/meta/ownerUnlock).data.proof);
+    }
+    function isAuthorizedOwner() {
+      return isOwner() || hasOwnerUnlockBatch();
+    }
     function isValidOptionalNumber(val) {
       return val == null || (val is number && val >= 0 && val <= 9999999999999);
     }
@@ -152,16 +171,19 @@ service cloud.firestore {
       allow get: if docId == 'connection';
     }
 
-    // ---- Sequential link counter ----
+    // ---- Sequential link counter & write-only owner unlock proof ----
     match /meta/{docId} {
       allow get: if docId == 'state';
-      allow create: if docId == 'state' && isValidMetaState(incoming()) && incoming().nextLinkNumber == 2;
-      allow update: if docId == 'state' && isValidMetaState(incoming()) && (
-        isOwner() ||
-        (incoming().diff(existing()).affectedKeys().hasOnly(['nextLinkNumber'])
-          && incoming().nextLinkNumber == existing().nextLinkNumber + 1)
-      );
-      allow delete: if isOwner();
+      allow create: if (docId == 'state' && isValidMetaState(incoming())
+          && (incoming().nextLinkNumber == 2 || (incoming().nextLinkNumber == 1 && isAuthorizedOwner())))
+        || (docId == 'ownerUnlock' && isValidOwnerUnlock(incoming()));
+      allow update: if (docId == 'state' && isValidMetaState(incoming()) && (
+          isAuthorizedOwner() ||
+          (incoming().diff(existing()).affectedKeys().hasOnly(['nextLinkNumber'])
+            && incoming().nextLinkNumber == existing().nextLinkNumber + 1)
+        ))
+        || (docId == 'ownerUnlock' && isValidOwnerUnlock(incoming()));
+      allow delete: if docId == 'state' && isOwner();
     }
 
     // ---- Game Rooms (persistent until Owner deletes!) ----
@@ -188,7 +210,7 @@ service cloud.firestore {
           'lastEliminatedIds', 'lastEliminatedNames', 'lastEventMessage',
           'updatedAt'
         ]);
-      allow delete: if isValidId(roomCode) && isOwner();
+      allow delete: if isValidId(roomCode) && isAuthorizedOwner();
 
       // ---- Players Subcollection ----
       match /players/{playerId} {
@@ -197,6 +219,7 @@ service cloud.firestore {
         allow create: if isValidId(roomCode) && isValidId(playerId)
           && isValidPlayer(incoming())
           && incoming().id == playerId
+          && incoming().isBot == false
           && existsAfter(/databases/$(database)/documents/rooms/$(roomCode))
           && getAfter(/databases/$(database)/documents/rooms/$(roomCode)).data.phase == 'LOBBY'
           && getAfter(/databases/$(database)/documents/rooms/$(roomCode)).data.registrationClosed == false;
@@ -210,11 +233,7 @@ service cloud.firestore {
           && incoming().diff(existing()).affectedKeys().hasOnly([
             'connected', 'readyAudio', 'alive', 'chairIndex', 'eliminatedRound', 'winnerRank'
           ]);
-        allow delete: if isValidId(roomCode) && isValidId(playerId) && (
-          isOwner() ||
-          (existing().isBot == true
-            && get(/databases/$(database)/documents/rooms/$(roomCode)).data.phase in ['LOBBY', 'WAITING_READY'])
-        );
+        allow delete: if isValidId(roomCode) && isValidId(playerId) && isAuthorizedOwner();
       }
 
       // ---- Device Claims (1 device = 1 name per room) ----
@@ -224,19 +243,23 @@ service cloud.firestore {
         allow create: if isValidId(roomCode) && isValidId(deviceId)
           && isValidDeviceClaim(incoming())
           && existsAfter(/databases/$(database)/documents/rooms/$(roomCode));
+        allow update: if isValidId(roomCode) && isValidId(deviceId)
+          && isValidDeviceClaim(incoming())
+          && existsAfter(/databases/$(database)/documents/rooms/$(roomCode))
+          && existing().claimedAt < getAfter(/databases/$(database)/documents/rooms/$(roomCode)).data.createdAt;
         allow delete: if isValidId(roomCode) && isValidId(deviceId) && isOwner();
       }
     }
 
-    // ---- Winner History (Owner Panel) ----
+    // ---- Winner History (public leaderboard fields only, delete locked to Owner) ----
     match /winnerHistory/{recordId} {
-      allow list: if isOwner();
-      allow get: if isValidId(recordId) && isOwner();
+      allow list: if request.query.limit != null && request.query.limit <= 50;
+      allow get: if isValidId(recordId);
       allow create: if isValidId(recordId)
         && isValidWinnerHistory(incoming())
         && incoming().id == recordId
         && exists(/databases/$(database)/documents/rooms/$(incoming().roomCode));
-      allow delete: if isValidId(recordId) && isOwner();
+      allow delete: if isValidId(recordId) && isAuthorizedOwner();
     }
   }
 }

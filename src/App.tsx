@@ -2,11 +2,8 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import type { RoomPhase, RoomState } from './shared/types.ts';
 import { gameAudio } from './audio/gameAudio.ts';
 import {
-  addBotInFirestore,
-  clearBotsInFirestore,
   getMinPlayersToStart,
   hostAdvanceOrFinish,
-  hostBotPickChair,
   hostResolveRound,
   hostStartMatch,
   hostStartMusicPhase,
@@ -60,8 +57,6 @@ export default function App() {
   const unsubRoomRef = useRef<(() => void) | null>(null);
   const stopAudioTimerRef = useRef<number | null>(null);
   const phaseTimerRef = useRef<number | null>(null);
-  const botTimersRef = useRef<number[]>([]);
-  const botScheduledKeyRef = useRef<string>('');
   const lobbyAutoStartAttemptedRef = useRef<string>('');
   const prevPhaseRef = useRef<RoomPhase | null>(null);
   const prevTakenChairIdsRef = useRef<Map<number, string | null>>(new Map());
@@ -70,13 +65,6 @@ export default function App() {
 
   activeRoomCodeRef.current = room?.code || '';
   activePlayerIdRef.current = playerId;
-
-  const clearBotTimers = useCallback(() => {
-    for (const id of botTimersRef.current) {
-      clearTimeout(id);
-    }
-    botTimersRef.current = [];
-  }, []);
 
   const showTempNotice = useCallback((message: string) => {
     setGlobalNotice(message);
@@ -100,8 +88,6 @@ export default function App() {
       clearTimeout(phaseTimerRef.current);
       phaseTimerRef.current = null;
     }
-    clearBotTimers();
-    botScheduledKeyRef.current = '';
     lobbyAutoStartAttemptedRef.current = '';
     prevTakenChairIdsRef.current = new Map();
     gameAudio.pause();
@@ -111,7 +97,7 @@ export default function App() {
     setOptimisticChairIndex(null);
     setView('HOME');
     window.history.replaceState({}, '', '/');
-  }, [clearBotTimers]);
+  }, []);
 
   const attachRoomSubscription = useCallback(
     (code: string) => {
@@ -243,14 +229,11 @@ export default function App() {
     }
 
     if (!room || !playerId) {
-      clearBotTimers();
-      botScheduledKeyRef.current = '';
       return;
     }
 
     const isHost = room.players.some((p) => p.id === playerId && p.isHost);
     if (!isHost) {
-      clearBotTimers();
       return;
     }
 
@@ -258,11 +241,9 @@ export default function App() {
     const now = Date.now();
 
     if (room.phase === 'LOBBY' || room.phase === 'WAITING_READY') {
-      clearBotTimers();
-      botScheduledKeyRef.current = '';
       const minPlayers = getMinPlayersToStart(room.winnerCount);
       const connected = room.players.filter((p) => p.connected);
-      const allReady = connected.every((p) => p.isBot || p.readyAudio);
+      const allReady = connected.every((p) => p.readyAudio);
       if (connected.length >= minPlayers && allReady && room.regEndsAt > 0) {
         const key = `${code}-${room.regEndsAt}-${connected.length}`;
         const msUntilAutoStart = Math.max(200, room.regEndsAt - now);
@@ -276,8 +257,6 @@ export default function App() {
     }
 
     if (room.phase === 'ROUND_INTRO') {
-      clearBotTimers();
-      botScheduledKeyRef.current = '';
       const delay = room.roundIntroEndsAt ? Math.max(150, room.roundIntroEndsAt - now) : 1200;
       phaseTimerRef.current = window.setTimeout(() => {
         hostStartMusicPhase(code).catch(() => {});
@@ -286,8 +265,6 @@ export default function App() {
     }
 
     if (room.phase === 'PLAYING_MUSIC') {
-      clearBotTimers();
-      botScheduledKeyRef.current = '';
       const delay = room.musicStopAt ? Math.max(100, room.musicStopAt - now) : 4500;
       phaseTimerRef.current = window.setTimeout(() => {
         hostStopMusicAndStartGrab(code).catch(() => {});
@@ -299,7 +276,6 @@ export default function App() {
       const allTaken =
         room.chairs.length > 0 && room.chairs.every((c) => c.takenByPlayerId !== null);
       if (allTaken) {
-        clearBotTimers();
         phaseTimerRef.current = window.setTimeout(() => {
           hostResolveRound(code).catch(() => {});
         }, 80);
@@ -310,42 +286,17 @@ export default function App() {
       phaseTimerRef.current = window.setTimeout(() => {
         hostResolveRound(code).catch(() => {});
       }, deadlineDelay);
-
-      const roundKey = `${code}-r${room.round}`;
-      if (botScheduledKeyRef.current !== roundKey) {
-        botScheduledKeyRef.current = roundKey;
-        clearBotTimers();
-        const bots = room.players.filter((p) => p.isBot && p.alive && p.chairIndex === null);
-        for (const bot of bots) {
-          const botDelay = Math.floor(650 + Math.random() * 1950);
-          const tid = window.setTimeout(async () => {
-            try {
-              const finishedAll = await hostBotPickChair(code, bot.id, bot.name);
-              if (finishedAll) {
-                await hostResolveRound(code);
-              }
-            } catch {
-              // ignore bot race conflicts
-            }
-          }, botDelay);
-          botTimersRef.current.push(tid);
-        }
-      }
       return;
     }
 
     if (room.phase === 'ROUND_RESULT') {
-      clearBotTimers();
-      botScheduledKeyRef.current = '';
       const delay = room.roundResultEndsAt ? Math.max(200, room.roundResultEndsAt - now) : 2400;
       phaseTimerRef.current = window.setTimeout(() => {
         hostAdvanceOrFinish(code).catch(() => {});
       }, delay);
       return;
     }
-
-    clearBotTimers();
-  }, [room, playerId, clearBotTimers]);
+  }, [room, playerId]);
 
   useEffect(() => {
     return () => {
@@ -353,9 +304,8 @@ export default function App() {
       if (unsubRoomRef.current) unsubRoomRef.current();
       if (stopAudioTimerRef.current !== null) clearTimeout(stopAudioTimerRef.current);
       if (phaseTimerRef.current !== null) clearTimeout(phaseTimerRef.current);
-      clearBotTimers();
     };
-  }, [clearBotTimers]);
+  }, []);
 
   const enterRoom = useCallback(
     (nextRoom: RoomState, pid: string) => {
@@ -399,24 +349,6 @@ export default function App() {
       }
     } catch (err) {
       showTempNotice(getFriendlyMessage(err, 'Gagal memulai permainan.'));
-    }
-  }, [room, showTempNotice]);
-
-  const handleAddBot = useCallback(async () => {
-    if (!room) return;
-    try {
-      await addBotInFirestore(room.code);
-    } catch (err) {
-      showTempNotice(getFriendlyMessage(err, 'Gagal menambah bot.'));
-    }
-  }, [room, showTempNotice]);
-
-  const handleClearBots = useCallback(async () => {
-    if (!room) return;
-    try {
-      await clearBotsInFirestore(room.code);
-    } catch (err) {
-      showTempNotice(getFriendlyMessage(err, 'Gagal menghapus bot.'));
     }
   }, [room, showTempNotice]);
 
@@ -568,8 +500,6 @@ export default function App() {
             confettiKey={confettiKey}
             onReadyAudio={handleReadyAudio}
             onStartGame={handleStartGame}
-            onAddBot={handleAddBot}
-            onClearBots={handleClearBots}
             onTapChair={handleTapChair}
             onUnlockAudioRetry={handleUnlockAudioRetry}
             onLeave={resetToHome}

@@ -12,8 +12,6 @@ import {
   Armchair,
   Eye,
   Users,
-  UserPlus,
-  Trash2,
   X,
 } from 'lucide-react';
 import { PUBLIC_APP_URL, type RoomState } from '../shared/types.ts';
@@ -50,8 +48,6 @@ export function WarKursi3DRoom({
   confettiKey,
   onReadyAudio,
   onStartGame,
-  onAddBot,
-  onClearBots,
   onTapChair,
   onUnlockAudioRetry,
   onLeave,
@@ -67,8 +63,6 @@ export function WarKursi3DRoom({
   confettiKey: number;
   onReadyAudio: () => void;
   onStartGame: () => void;
-  onAddBot: () => void;
-  onClearBots: () => void;
   onTapChair: (chairIndex: number) => void;
   onUnlockAudioRetry: () => void;
   onLeave: () => void;
@@ -103,7 +97,6 @@ export function WarKursi3DRoom({
   const isHost = Boolean(selfPlayer?.isHost);
   const connectedPlayers = useMemo(() => room.players.filter((p) => p.connected), [room.players]);
   const alivePlayers = useMemo(() => room.players.filter((p) => p.alive), [room.players]);
-  const botCount = useMemo(() => room.players.filter((p) => p.isBot).length, [room.players]);
   const displayChairCount = isLobby
     ? Math.max(0, room.players.length - 1)
     : Math.max(1, room.chairs.length);
@@ -721,7 +714,7 @@ export function WarKursi3DRoom({
 
         rig.group.visible = true;
         if (curLobby) {
-          const statusText = p.isBot ? 'SIAP · BOT' : p.readyAudio ? 'SIAP' : 'BELUM SIAP';
+          const statusText = p.readyAudio ? 'SIAP' : 'BELUM SIAP';
           rig.setLabel(p.name, statusText, p.readyAudio ? '#00C853' : '#E60012', false);
           rig.setOpacity(1.0);
         } else {
@@ -1034,11 +1027,6 @@ export function WarKursi3DRoom({
                       {p.isHost && (
                         <Crown size={11} className="text-[#FFD600] shrink-0" strokeWidth={3} />
                       )}
-                      {p.isBot && (
-                        <span className="text-[8px] font-black bg-[#0070FF] text-white px-1 rounded border border-[#050814] shrink-0">
-                          BOT
-                        </span>
-                      )}
                     </div>
                     <span
                       className={`text-[9px] font-black px-1.5 py-0.5 rounded border border-[#050814] shrink-0 ${
@@ -1052,16 +1040,6 @@ export function WarKursi3DRoom({
                   </div>
                 ))}
               </div>
-              {isHost && botCount > 0 && (
-                <button
-                  type="button"
-                  onClick={onClearBots}
-                  className="mt-2 btn-chunky btn-chunky-red min-h-[28px] text-[10px] rounded-lg w-full"
-                >
-                  <Trash2 size={11} strokeWidth={3} />
-                  <span>Hapus {botCount} Bot Tes</span>
-                </button>
-              )}
             </div>
           )}
 
@@ -1071,36 +1049,21 @@ export function WarKursi3DRoom({
               <div className="font-poster text-[16px] leading-snug text-[#050814] bg-[#FFD600] border-[3px] border-[#050814] rounded-2xl px-4 py-2 shadow-[4px_4px_0_#050814] text-center">
                 {`Pemain kurang, butuh minimal ${Math.max(2, room.winnerCount + 1)} pemain untuk ${room.winnerCount} pemenang`}
               </div>
-              {isHost && (
-                <div className="sticker-tag bg-[#081D52] text-white px-2.5 py-0.5 rounded-lg text-[10px]">
-                  Tap + BOT TES buat tambah pemain!
-                </div>
-              )}
             </div>
           )}
 
           {/* Floating Bottom Controls */}
           <div className="absolute bottom-2.5 inset-x-3 z-30 flex flex-col items-center gap-2 pointer-events-none">
-            {isHost && (
+            {isHost && connectedPlayers.length >= Math.max(2, room.winnerCount + 1) && (
               <div className="w-full max-w-[340px] flex items-center gap-2 pointer-events-auto">
                 <button
                   type="button"
-                  onClick={onAddBot}
-                  className="btn-chunky btn-chunky-blue flex-1 min-h-[46px] text-[13px] px-2 -rotate-[0.6deg]"
+                  onClick={onStartGame}
+                  className="btn-chunky btn-chunky-red w-full min-h-[46px] text-[18px] px-3 rotate-[0.6deg]"
                 >
-                  <UserPlus size={16} strokeWidth={3} />
-                  <span>+ BOT TES</span>
+                  <Play size={18} strokeWidth={3.5} />
+                  <span>START</span>
                 </button>
-                {connectedPlayers.length >= Math.max(2, room.winnerCount + 1) && (
-                  <button
-                    type="button"
-                    onClick={onStartGame}
-                    className="btn-chunky btn-chunky-red flex-[1.2] min-h-[46px] text-[18px] px-3 rotate-[0.8deg]"
-                  >
-                    <Play size={18} strokeWidth={3.5} />
-                    <span>START</span>
-                  </button>
-                )}
               </div>
             )}
 
@@ -1197,11 +1160,6 @@ export function WarKursi3DRoom({
                       <span className="text-[11px] font-bold text-white truncate">
                         {idx + 1}. {p.name}
                       </span>
-                      {p.isBot && (
-                        <span className="text-[8px] font-black bg-[#0070FF] text-white px-1 rounded border border-[#050814] shrink-0">
-                          BOT
-                        </span>
-                      )}
                     </div>
                     <span
                       className={`text-[9px] font-black px-1.5 py-0.5 rounded border border-[#050814] shrink-0 ${
