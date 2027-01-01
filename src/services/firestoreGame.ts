@@ -576,72 +576,125 @@ export async function markPlayerReadyAudio(code: string, playerId: string): Prom
 }
 
 
+export type TapChairResult =
+  | { status: 'TAKEN'; chairIndex: number; allTaken?: boolean }
+  | { status: 'EARLY'; message: string }
+  | { status: 'TAKEN_BY_OTHER'; message: string }
+  | { status: 'REJECTED'; message: string }
+  | { status: 'ERROR'; message: string };
+
+function isRetryableFirestoreError(err: unknown): boolean {
+  const code =
+    err && typeof err === 'object' && 'code' in err ? String((err as { code?: unknown }).code) : '';
+  return (
+    code === 'aborted' ||
+    code === 'failed-precondition' ||
+    code === 'unavailable' ||
+    code === 'deadline-exceeded' ||
+    code === 'internal' ||
+    code.includes('aborted') ||
+    code.includes('unavailable')
+  );
+}
+
 export async function tapChairTransaction(
   code: string,
   playerId: string,
   playerName: string,
   chairIndex: number
-): Promise<{ status: 'TAKEN' | 'EARLY' | 'REJECTED'; message?: string; allTaken?: boolean }> {
+): Promise<TapChairResult> {
   const roomRef = doc(db, 'rooms', code);
   const playerRef = doc(db, 'rooms', code, 'players', playerId);
 
-  try {
-    return await runTransaction(db, async (tx) => {
-      const [roomSnap, playerSnap] = await Promise.all([tx.get(roomRef), tx.get(playerRef)]);
-      if (!roomSnap.exists() || !playerSnap.exists()) {
-        return { status: 'REJECTED', message: 'Room tidak ditemukan.' };
-      }
+  const MAX_OUTER_ATTEMPTS = 3;
+  for (let attempt = 0; attempt < MAX_OUTER_ATTEMPTS; attempt++) {
+    try {
+      return await runTransaction(
+        db,
+        async (tx) => {
+          const [roomSnap, playerSnap] = await Promise.all([tx.get(roomRef), tx.get(playerRef)]);
+          if (!roomSnap.exists() || !playerSnap.exists()) {
+            return { status: 'REJECTED', message: 'Room tidak ditemukan.' } as TapChairResult;
+          }
 
-      const roomDoc = roomSnap.data() as RoomDoc;
-      const player = playerSnap.data() as PlayerState;
+          const roomDoc = roomSnap.data() as RoomDoc;
+          const player = playerSnap.data() as PlayerState;
 
-      if (!player.alive) {
-        return { status: 'REJECTED', message: 'Kamu sudah jadi penonton!' };
-      }
-      if (roomDoc.phase === 'PLAYING_MUSIC' || roomDoc.phase === 'ROUND_INTRO') {
-        return { status: 'EARLY', message: 'BELUM!' };
-      }
-      if (roomDoc.phase !== 'GRAB_CHAIRS') {
-        return { status: 'REJECTED', message: 'Belum waktunya rebutan!' };
-      }
-      if (player.chairIndex !== null) {
-        return { status: 'REJECTED', message: 'Kamu sudah duduk!' };
-      }
+          if (!player.alive) {
+            return { status: 'REJECTED', message: 'Kamu sudah jadi penonton!' } as TapChairResult;
+          }
+          if (roomDoc.phase === 'PLAYING_MUSIC' || roomDoc.phase === 'ROUND_INTRO') {
+            return { status: 'EARLY', message: 'BELUM!' } as TapChairResult;
+          }
+          if (roomDoc.phase !== 'GRAB_CHAIRS') {
+            return { status: 'REJECTED', message: 'Belum waktunya rebutan!' } as TapChairResult;
+          }
 
-      const chair = roomDoc.chairs[chairIndex];
-      if (!chair) {
-        return { status: 'REJECTED', message: 'Kursi tidak valid.' };
-      }
-      if (chair.takenByPlayerId !== null) {
-        return { status: 'REJECTED', message: 'KEAMBIL!' };
-      }
+          // Idempotent: if player already owns ANY chair (on player doc or room doc), keep them seated!
+          if (player.chairIndex !== null) {
+            const allTaken = roomDoc.chairs.every((c) => c.takenByPlayerId !== null);
+            return { status: 'TAKEN', chairIndex: player.chairIndex, allTaken } as TapChairResult;
+          }
+          const alreadyOwnedChair = roomDoc.chairs.find((c) => c.takenByPlayerId === playerId);
+          if (alreadyOwnedChair) {
+            tx.update(playerRef, { chairIndex: alreadyOwnedChair.index });
+            const allTaken = roomDoc.chairs.every((c) => c.takenByPlayerId !== null);
+            return {
+              status: 'TAKEN',
+              chairIndex: alreadyOwnedChair.index,
+              allTaken,
+            } as TapChairResult;
+          }
 
-      const nextChairs = roomDoc.chairs.map((c) =>
-        c.index === chairIndex
-          ? {
-              ...c,
-              takenByPlayerId: playerId,
-              takenByName: playerName,
-              takenAt: Date.now(),
-            }
-          : c
+          const chair = roomDoc.chairs.find((c) => c.index === chairIndex);
+          if (!chair) {
+            return { status: 'REJECTED', message: 'Kursi tidak valid.' } as TapChairResult;
+          }
+          if (chair.takenByPlayerId !== null) {
+            return { status: 'TAKEN_BY_OTHER', message: 'KEAMBIL!' } as TapChairResult;
+          }
+
+          const nextChairs = roomDoc.chairs.map((c) =>
+            c.index === chairIndex
+              ? {
+                  ...c,
+                  takenByPlayerId: playerId,
+                  takenByName: playerName,
+                  takenAt: Date.now(),
+                }
+              : c
+          );
+
+          tx.update(roomRef, {
+            chairs: nextChairs,
+            updatedAt: Date.now(),
+          });
+          tx.update(playerRef, {
+            chairIndex: chair.index,
+          });
+
+          const allTaken = nextChairs.every((c) => c.takenByPlayerId !== null);
+          return { status: 'TAKEN', chairIndex: chair.index, allTaken } as TapChairResult;
+        },
+        { maxAttempts: 10 }
       );
+    } catch (err) {
+      const codeStr =
+        err && typeof err === 'object' && 'code' in err ? String((err as { code?: unknown }).code) : '';
+      const msgStr = err instanceof Error ? err.message : String(err);
+      console.warn(`tapChairTransaction attempt ${attempt + 1} error [${codeStr}]:`, msgStr);
 
-      tx.update(roomRef, {
-        chairs: nextChairs,
-        updatedAt: Date.now(),
-      });
-      tx.update(playerRef, {
-        chairIndex,
-      });
+      if (attempt < MAX_OUTER_ATTEMPTS - 1 && isRetryableFirestoreError(err)) {
+        const jitterMs = 45 + Math.floor(Math.random() * 90);
+        await new Promise((resolve) => setTimeout(resolve, jitterMs));
+        continue;
+      }
 
-      const allTaken = nextChairs.every((c) => c.takenByPlayerId !== null);
-      return { status: 'TAKEN', allTaken };
-    });
-  } catch (err) {
-    console.warn('tapChairTransaction conflict:', err);
-    return { status: 'REJECTED', message: 'KEAMBIL!' };
+      return { status: 'ERROR', message: 'Koneksi sibuk, tap lagi!' };
+    }
   }
+
+  return { status: 'ERROR', message: 'Koneksi sibuk, tap lagi!' };
 }
 
 // =========================================================================

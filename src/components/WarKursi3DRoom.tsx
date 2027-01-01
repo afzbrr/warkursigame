@@ -124,12 +124,15 @@ export function WarKursi3DRoom({
   ].join('\n');
   const waHref = `https://wa.me/?text=${encodeURIComponent(shareText)}`;
 
+  const roomOwnedSelfChair = room.chairs.find((c) => c.takenByPlayerId === selfId)?.index ?? null;
   const effectiveSelfChair =
     selfPlayer?.chairIndex !== null && selfPlayer?.chairIndex !== undefined
       ? selfPlayer.chairIndex
-      : isGrabPhase
-        ? optimisticChairIndex
-        : null;
+      : roomOwnedSelfChair !== null
+        ? roomOwnedSelfChair
+        : isGrabPhase
+          ? optimisticChairIndex
+          : null;
 
   const isEliminatedSelf = Boolean(selfPlayer && !selfPlayer.alive && !isLobby && !isFinished);
   const isSafeSelf = Boolean(selfPlayer && selfPlayer.alive && effectiveSelfChair !== null);
@@ -188,7 +191,7 @@ export function WarKursi3DRoom({
     const scene = new THREE.Scene();
     scene.background = new THREE.Color(0x06163f);
     if (!isSoftwareGl) {
-      scene.fog = new THREE.FogExp2(0x06163f, 0.042);
+      scene.fog = new THREE.FogExp2(0x06163f, 0.032);
     }
 
     let envTex: THREE.Texture | null = null;
@@ -200,8 +203,8 @@ export function WarKursi3DRoom({
     }
 
     const camera = new THREE.PerspectiveCamera(62, initialW / initialH, 0.1, 60);
-    camera.position.set(0, 2.55, 5.2);
-    _camLookCurrent.set(0, 1.0, -0.5);
+    camera.position.set(0, 3.2, 6.4);
+    _camLookCurrent.set(0, 0.85, 0);
     camera.lookAt(_camLookCurrent);
 
     // Procedural textures
@@ -463,6 +466,21 @@ export function WarKursi3DRoom({
       }
       if (chairRigs.length === 0) return;
 
+      const findChairByIndex = (idx: number) => curRoom.chairs.find((c) => c.index === idx);
+      const selfP = curRoom.players.find((p) => p.id === selfIdRef.current);
+      const ownedChairIdx =
+        selfP?.chairIndex !== null && selfP?.chairIndex !== undefined
+          ? selfP.chairIndex
+          : (curRoom.chairs.find((c) => c.takenByPlayerId === selfIdRef.current)?.index ?? null);
+
+      // If player is already seated (or waiting for seat commit), ignore extra taps so they never un-sit or see false KEAMBIL!
+      if (
+        curRoom.phase === 'GRAB_CHAIRS' &&
+        (!selfP?.alive || ownedChairIdx !== null || optimisticChairRef.current !== null)
+      ) {
+        return;
+      }
+
       const rect = renderer.domElement.getBoundingClientRect();
       const tapX = event.clientX - rect.left;
       const tapY = event.clientY - rect.top;
@@ -473,8 +491,25 @@ export function WarKursi3DRoom({
       raycaster.setFromCamera(_pointer, camera);
       const hits = raycaster.intersectObjects(chairHitProxies, false);
       if (hits.length > 0) {
-        const firstIdx = hits[0].object.userData.chairIndex;
-        if (typeof firstIdx === 'number') chosenIdx = firstIdx;
+        if (curRoom.phase === 'GRAB_CHAIRS') {
+          // Prefer closest empty chair along the tap ray so a taken chair in front never blocks an empty chair
+          let firstEmptyIdx: number | null = null;
+          let firstAnyIdx: number | null = null;
+          for (const h of hits) {
+            const hIdx = h.object.userData.chairIndex;
+            if (typeof hIdx !== 'number') continue;
+            if (firstAnyIdx === null) firstAnyIdx = hIdx;
+            const cData = findChairByIndex(hIdx);
+            if (!cData || cData.takenByPlayerId === null) {
+              firstEmptyIdx = hIdx;
+              break;
+            }
+          }
+          chosenIdx = firstEmptyIdx !== null ? firstEmptyIdx : firstAnyIdx;
+        } else {
+          const firstIdx = hits[0].object.userData.chairIndex;
+          if (typeof firstIdx === 'number') chosenIdx = firstIdx;
+        }
       }
 
       // Generous 2D screen-space fallback (within 78px) preferring empty chairs first
@@ -496,7 +531,7 @@ export function WarKursi3DRoom({
             bestAnyDistSq = distSq;
             bestAnyIdx = i;
           }
-          const cData = curRoom.chairs[i];
+          const cData = findChairByIndex(i);
           if (distSq < bestEmptyDistSq && (!cData || cData.takenByPlayerId === null)) {
             bestEmptyDistSq = distSq;
             bestEmptyIdx = i;
@@ -506,18 +541,13 @@ export function WarKursi3DRoom({
       }
 
       if (chosenIdx !== null) {
-        const chairData = curRoom.chairs[chosenIdx];
+        const chairData = findChairByIndex(chosenIdx);
         if (curRoom.phase === 'GRAB_CHAIRS') {
-          const selfP = curRoom.players.find((p) => p.id === selfIdRef.current);
           if (chairData && chairData.takenByPlayerId !== null && chairData.takenByPlayerId !== selfIdRef.current) {
             triggerKeambilToast('KEAMBIL!');
-          } else if (
-            selfP?.alive &&
-            selfP.chairIndex === null &&
-            optimisticChairRef.current === null &&
-            chairData &&
-            chairData.takenByPlayerId === null
-          ) {
+            return;
+          }
+          if (selfP?.alive && chairData && chairData.takenByPlayerId === null) {
             optimisticChairRef.current = chosenIdx;
             chairRigs[chosenIdx]?.setState('blue');
             chairRigs[chosenIdx]?.setOwner(selfP.name, true);
@@ -674,8 +704,12 @@ export function WarKursi3DRoom({
 
       // Update chair colors (red empty, pulsing yellow during grab, blue taken with owner name sticker on backrest!)
       const selfPlayerObj = curRoom.players.find((p) => p.id === curSelfId);
+      let selfRoomChairIdx: number | null = null;
       chairRigs.forEach((cRig, idx) => {
-        const chairData = curRoom.chairs[idx];
+        const chairData = curRoom.chairs.find((c) => c.index === idx);
+        if (chairData?.takenByPlayerId === curSelfId) {
+          selfRoomChairIdx = idx;
+        }
         const isOptMine =
           curGrab &&
           chairData &&
@@ -782,9 +816,11 @@ export function WarKursi3DRoom({
         !curLobby && !curFinished && selfPlayerObj?.alive
           ? selfPlayerObj.chairIndex !== null
             ? selfPlayerObj.chairIndex
-            : curGrab
-              ? curOptChair
-              : null
+            : selfRoomChairIdx !== null
+              ? selfRoomChairIdx
+              : curGrab
+                ? curOptChair
+                : null
           : null;
 
       let posLambda = 4.2;
@@ -793,17 +829,17 @@ export function WarKursi3DRoom({
       if (curFinished) {
         // Gentle slow pan behind the darkened, blurred winner overlay
         const pan = elapsed * 0.25;
-        _camTargetPos.set(Math.sin(pan) * 2.2, 3.2, Math.cos(pan) * 6.0);
-        _camLookTarget.set(0, 1.1, 0);
+        _camTargetPos.set(Math.sin(pan) * 2.2, 3.4, Math.cos(pan) * 6.5);
+        _camLookTarget.set(0, 1.0, 0);
         posLambda = 2.4;
       } else if (curLobby) {
         // Standing POV overlooking chairs & other players' glowing markers
-        _camTargetPos.set(Math.sin(elapsed * 0.3) * 0.55, 2.75, targetChairCount === 0 ? 5.6 : 5.45);
-        _camLookTarget.set(0, 1.15, -1.6);
+        _camTargetPos.set(Math.sin(elapsed * 0.3) * 0.55, 3.15, targetChairCount === 0 ? 6.45 : 6.25);
+        _camLookTarget.set(0, 1.05, -1.4);
       } else if (selfPlayerObj && !selfPlayerObj.alive) {
         // Eliminated: camera pulls back to room edge watching remaining players
-        _camTargetPos.set(Math.sin(elapsed * 0.18) * 1.4, 2.65, 5.15);
-        _camLookTarget.set(0, 0.9, 0);
+        _camTargetPos.set(Math.sin(elapsed * 0.18) * 1.4, 3.15, 6.35);
+        _camLookTarget.set(0, 0.85, 0);
         posLambda = 3.0;
       } else if (selfChairIdx !== null && chairRigs[selfChairIdx]) {
         // Seated! Swoop quickly to chosen chair & drop down to sitting eye level looking outward
@@ -815,18 +851,18 @@ export function WarKursi3DRoom({
         posLambda = 9.5;
         lookLambda = 9.0;
       } else if (curGrab) {
-        // Music stopped! Stop orbiting suddenly and focus clearly on the glowing yellow chairs!
-        const r = Math.min(4.9, chairRingRadius + 3.05);
-        _camTargetPos.set(Math.cos(orbitAngle) * r, 3.1, Math.sin(orbitAngle) * r);
-        _camLookTarget.set(0, 0.65, 0);
+        // Music stopped! Stop orbiting suddenly and frame ALL glowing yellow chairs clearly inside viewport
+        const r = Math.min(6.55, chairRingRadius + 4.95);
+        _camTargetPos.set(Math.cos(orbitAngle) * r, 3.65, Math.sin(orbitAngle) * r);
+        _camLookTarget.set(0, 0.55, 0);
         posLambda = 14.0;
         lookLambda = 12.0;
       } else {
-        // Music playing: first-person camera smoothly orbits around the chairs!
-        const r = Math.min(5.2, chairRingRadius + 3.2);
-        const bob = curMusic ? Math.abs(Math.sin(elapsed * 6.0)) * 0.11 : 0;
-        _camTargetPos.set(Math.cos(orbitAngle) * r, 2.55 + bob, Math.sin(orbitAngle) * r);
-        _camLookTarget.set(0, 0.85, 0);
+        // Music playing: first-person camera smoothly orbits at a comfortable distance from the chairs
+        const r = Math.min(6.75, chairRingRadius + 5.2);
+        const bob = curMusic ? Math.abs(Math.sin(elapsed * 6.0)) * 0.1 : 0;
+        _camTargetPos.set(Math.cos(orbitAngle) * r, 3.25 + bob, Math.sin(orbitAngle) * r);
+        _camLookTarget.set(0, 0.72, 0);
         posLambda = curMusic ? 10.0 : 4.2;
       }
 
@@ -1351,10 +1387,12 @@ export function WarKursi3DRoom({
                       type="button"
                       onPointerDown={(e) => {
                         e.stopPropagation();
+                        if (isSafeSelf || optimisticChairRef.current !== null) return;
                         if (takenByOther) {
                           triggerKeambilToast('KEAMBIL!');
-                          onTapChair(chair.index);
-                        } else if (!taken) {
+                          return;
+                        }
+                        if (!taken) {
                           optimisticChairRef.current = chair.index;
                           onTapChair(chair.index);
                         }

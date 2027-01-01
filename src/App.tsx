@@ -63,6 +63,12 @@ export default function App() {
   const prevTakenChairIdsRef = useRef<Map<number, string | null>>(new Map());
   const activeRoomCodeRef = useRef<string>('');
   const activePlayerIdRef = useRef<string>('');
+  const seatLockRef = useRef<{
+    code: string;
+    round: number;
+    chairIndex: number;
+    status: 'PENDING' | 'COMMITTED';
+  } | null>(null);
 
   activeRoomCodeRef.current = room?.code || '';
   activePlayerIdRef.current = playerId;
@@ -91,6 +97,7 @@ export default function App() {
     }
     transitionInFlightRef.current = '';
     lobbyAutoStartAttemptedRef.current = '';
+    seatLockRef.current = null;
     prevTakenChairIdsRef.current = new Map();
     gameAudio.pause();
     setRoom(null);
@@ -117,21 +124,50 @@ export default function App() {
             return;
           }
 
-          // Detect newly grabbed chairs to play SFX & clear stale optimistic state
+          // Detect newly grabbed chairs to play SFX & keep local seat lock consistent with server
           const prevMap = prevTakenChairIdsRef.current;
           const nextMap = new Map<number, string | null>();
+          const myId = activePlayerIdRef.current;
           let anyNewGrab = false;
+          let myConfirmedChairIdx: number | null = null;
           for (const chair of nextRoom.chairs) {
             nextMap.set(chair.index, chair.takenByPlayerId);
+            if (myId && chair.takenByPlayerId === myId) {
+              myConfirmedChairIdx = chair.index;
+            }
             const prevOwner = prevMap.get(chair.index) ?? null;
             if (prevOwner === null && chair.takenByPlayerId !== null) {
               anyNewGrab = true;
-              if (chair.takenByPlayerId !== activePlayerIdRef.current) {
-                setOptimisticChairIndex((curr) => (curr === chair.index ? null : curr));
-              }
             }
           }
           prevTakenChairIdsRef.current = nextMap;
+
+          if (nextRoom.phase !== 'GRAB_CHAIRS') {
+            seatLockRef.current = null;
+          } else if (myConfirmedChairIdx !== null) {
+            seatLockRef.current = {
+              code: nextRoom.code,
+              round: nextRoom.round,
+              chairIndex: myConfirmedChairIdx,
+              status: 'COMMITTED',
+            };
+            setOptimisticChairIndex(myConfirmedChairIdx);
+          } else {
+            const lock = seatLockRef.current;
+            if (lock && lock.code === nextRoom.code && lock.round === nextRoom.round) {
+              const lockChair = nextRoom.chairs.find((c) => c.index === lock.chairIndex);
+              if (
+                lock.status !== 'COMMITTED' &&
+                lockChair &&
+                lockChair.takenByPlayerId !== null &&
+                lockChair.takenByPlayerId !== myId
+              ) {
+                seatLockRef.current = null;
+                setOptimisticChairIndex((curr) => (curr === lock.chairIndex ? null : curr));
+              }
+            }
+          }
+
           if (anyNewGrab && nextRoom.phase === 'GRAB_CHAIRS') {
             gameAudio.sfxChairGrab();
           }
@@ -172,6 +208,7 @@ export default function App() {
     }
 
     if (phase !== 'GRAB_CHAIRS') {
+      seatLockRef.current = null;
       setOptimisticChairIndex(null);
     }
 
@@ -332,6 +369,7 @@ export default function App() {
       setRoom(nextRoom);
       setPlayerId(pid);
       setAudioReady(isHostEntering && gameAudio.isPlaying());
+      seatLockRef.current = null;
       setOptimisticChairIndex(null);
       setView('ROOM');
       window.history.replaceState({}, '', `/${nextRoom.code}`);
@@ -414,11 +452,29 @@ export default function App() {
       if (room.phase !== 'GRAB_CHAIRS') return;
 
       const self = room.players.find((p) => p.id === playerId);
-      const chair = room.chairs[chairIndex];
-      if (!self || !self.alive || self.chairIndex !== null || optimisticChairIndex !== null) {
+      if (!self || !self.alive) return;
+
+      // Never allow double/multi-tap to un-sit or fire duplicate transactions!
+      const alreadyOwnedChair = room.chairs.find((c) => c.takenByPlayerId === playerId);
+      if (self.chairIndex !== null || alreadyOwnedChair) {
+        const confirmedIdx = self.chairIndex ?? alreadyOwnedChair?.index ?? chairIndex;
+        seatLockRef.current = {
+          code: room.code,
+          round: room.round,
+          chairIndex: confirmedIdx,
+          status: 'COMMITTED',
+        };
+        setOptimisticChairIndex(confirmedIdx);
         return;
       }
-      if (!chair || chair.takenByPlayerId !== null) {
+
+      const activeLock = seatLockRef.current;
+      if (activeLock && activeLock.code === room.code && activeLock.round === room.round) {
+        return;
+      }
+
+      const chair = room.chairs.find((c) => c.index === chairIndex);
+      if (!chair || (chair.takenByPlayerId !== null && chair.takenByPlayerId !== playerId)) {
         const toastId = Date.now();
         setChairToast({ id: toastId, message: 'KEAMBIL!' });
         window.setTimeout(() => {
@@ -427,30 +483,79 @@ export default function App() {
         return;
       }
 
-      // Immediately lock seat optimistically for snappy tactile feedback
+      // Immediately lock seat synchronously & optimistically for snappy tactile feedback
+      const targetCode = room.code;
+      const targetRound = room.round;
+      seatLockRef.current = {
+        code: targetCode,
+        round: targetRound,
+        chairIndex,
+        status: 'PENDING',
+      };
       setOptimisticChairIndex(chairIndex);
       gameAudio.sfxChairGrab();
 
-      const result = await tapChairTransaction(room.code, playerId, self.name, chairIndex);
-      if (result.status === 'TAKEN') {
-        const toastId = Date.now();
-        setChairToast({ id: toastId, message: `DUDUK DI KURSI #${chairIndex + 1}!` });
-        window.setTimeout(() => {
-          setChairToast((curr) => (curr?.id === toastId ? null : curr));
-        }, 950);
-        if (result.allTaken && self.isHost) {
-          hostResolveRound(room.code).catch(() => {});
+      try {
+        const result = await tapChairTransaction(targetCode, playerId, self.name, chairIndex);
+        if (result.status === 'TAKEN') {
+          const seatedIdx = result.chairIndex;
+          seatLockRef.current = {
+            code: targetCode,
+            round: targetRound,
+            chairIndex: seatedIdx,
+            status: 'COMMITTED',
+          };
+          setOptimisticChairIndex(seatedIdx);
+          const toastId = Date.now();
+          setChairToast({ id: toastId, message: `DUDUK DI KURSI #${seatedIdx + 1}!` });
+          window.setTimeout(() => {
+            setChairToast((curr) => (curr?.id === toastId ? null : curr));
+          }, 950);
+          if (result.allTaken && self.isHost) {
+            hostResolveRound(targetCode).catch(() => {});
+          }
+        } else {
+          // Never clear a committed seat on any late/duplicate failure
+          const curLock = seatLockRef.current;
+          if (
+            curLock &&
+            curLock.code === targetCode &&
+            curLock.round === targetRound &&
+            curLock.chairIndex === chairIndex &&
+            curLock.status !== 'COMMITTED'
+          ) {
+            seatLockRef.current = null;
+            setOptimisticChairIndex((curr) => (curr === chairIndex ? null : curr));
+          }
+          const toastId = Date.now();
+          setChairToast({
+            id: toastId,
+            message: result.message || 'Koneksi sibuk, tap lagi!',
+          });
+          window.setTimeout(() => {
+            setChairToast((curr) => (curr?.id === toastId ? null : curr));
+          }, 1050);
         }
-      } else {
-        setOptimisticChairIndex((curr) => (curr === chairIndex ? null : curr));
+      } catch {
+        const curLock = seatLockRef.current;
+        if (
+          curLock &&
+          curLock.code === targetCode &&
+          curLock.round === targetRound &&
+          curLock.chairIndex === chairIndex &&
+          curLock.status !== 'COMMITTED'
+        ) {
+          seatLockRef.current = null;
+          setOptimisticChairIndex((curr) => (curr === chairIndex ? null : curr));
+        }
         const toastId = Date.now();
-        setChairToast({ id: toastId, message: result.message || 'KEAMBIL!' });
+        setChairToast({ id: toastId, message: 'Koneksi sibuk, tap lagi!' });
         window.setTimeout(() => {
           setChairToast((curr) => (curr?.id === toastId ? null : curr));
-        }, 900);
+        }, 1050);
       }
     },
-    [room, playerId, optimisticChairIndex]
+    [room, playerId]
   );
 
   const isIn3DRoom =
