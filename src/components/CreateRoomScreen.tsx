@@ -13,6 +13,7 @@ import {
 import type { MusicTrack, RoomState } from '../shared/types.ts';
 import { gameAudio } from '../audio/gameAudio.ts';
 import { getOrCreateDeviceId } from '../utils/deviceId.ts';
+import { apiUrl, safeJson } from '../utils/api.ts';
 import { VinylMusicWidget, formatDurationMs } from './GameAssets.tsx';
 
 export function CreateRoomScreen({
@@ -117,7 +118,7 @@ export function CreateRoomScreen({
 
         // 1. Try server/Vercel proxy first
         try {
-          const res = await fetch(`/api/music/search?q=${encodeURIComponent(trimmed)}`, {
+          const res = await fetch(apiUrl(`/api/music/search?q=${encodeURIComponent(trimmed)}`), {
             signal: controller.signal,
           });
           const contentType = res.headers.get('content-type') || '';
@@ -273,7 +274,7 @@ export function CreateRoomScreen({
 
     setSubmitting(true);
     try {
-      const res = await fetch('/api/rooms', {
+      const res = await fetch(apiUrl('/api/rooms'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -290,7 +291,10 @@ export function CreateRoomScreen({
           track: selectedTrack,
         }),
       });
-      const data = (await res.json()) as { error?: string; room?: RoomState; playerId?: string };
+      const data = await safeJson<{ error?: string; room?: RoomState; playerId?: string }>(
+        res,
+        'Gagal membuat room. Coba lagi ya!'
+      );
       if (!res.ok || !data.room || !data.playerId) {
         throw new Error(data.error || 'Gagal membuat room.');
       }

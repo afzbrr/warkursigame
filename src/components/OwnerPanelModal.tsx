@@ -10,6 +10,7 @@ import {
   RefreshCw,
 } from 'lucide-react';
 import type { OwnerDashboardData } from '../shared/types.ts';
+import { apiUrl, safeJson } from '../utils/api.ts';
 
 export function OwnerPanelModal({
   open,
@@ -33,11 +34,11 @@ export function OwnerPanelModal({
     setCheckingStatus(true);
     setAuthError(null);
     try {
-      const res = await fetch('/api/owner/status');
-      const data = (await res.json()) as { needsSetup?: boolean };
+      const res = await fetch(apiUrl('/api/owner/status'));
+      const data = await safeJson<{ needsSetup?: boolean }>(res, 'Gagal mengecek status owner.');
       setNeedsSetup(Boolean(data.needsSetup));
-    } catch {
-      setAuthError('Gagal mengecek status owner.');
+    } catch (err) {
+      setAuthError((err as Error).message || 'Gagal mengecek status owner.');
     } finally {
       setCheckingStatus(false);
     }
@@ -46,7 +47,7 @@ export function OwnerPanelModal({
   const fetchDashboard = async (activeToken: string) => {
     setLoading(true);
     try {
-      const res = await fetch('/api/owner/dashboard', {
+      const res = await fetch(apiUrl('/api/owner/dashboard'), {
         headers: { Authorization: `Bearer ${activeToken}` },
       });
       if (res.status === 401) {
@@ -54,10 +55,10 @@ export function OwnerPanelModal({
         setDashboard(null);
         return;
       }
-      const data = (await res.json()) as OwnerDashboardData;
+      const data = await safeJson<OwnerDashboardData>(res, 'Gagal memuat data panel owner.');
       setDashboard(data);
-    } catch {
-      setStatusMsg('Gagal memuat data panel owner.');
+    } catch (err) {
+      setStatusMsg((err as Error).message || 'Gagal memuat data panel owner.');
     } finally {
       setLoading(false);
     }
@@ -81,12 +82,12 @@ export function OwnerPanelModal({
     setLoading(true);
     try {
       const endpoint = needsSetup ? '/api/owner/setup' : '/api/owner/login';
-      const res = await fetch(endpoint, {
+      const res = await fetch(apiUrl(endpoint), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ password }),
       });
-      const data = (await res.json()) as { token?: string; error?: string };
+      const data = await safeJson<{ token?: string; error?: string }>(res, 'Gagal masuk panel owner.');
       if (!res.ok || !data.token) {
         throw new Error(data.error || 'Sandi owner salah!');
       }
@@ -106,7 +107,7 @@ export function OwnerPanelModal({
     setLoading(true);
     setStatusMsg(null);
     try {
-      const res = await fetch(path, {
+      const res = await fetch(apiUrl(path), {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -114,7 +115,7 @@ export function OwnerPanelModal({
         },
         body: JSON.stringify(body || {}),
       });
-      const data = (await res.json()) as { message?: string; error?: string };
+      const data = await safeJson<{ message?: string; error?: string }>(res, 'Aksi gagal dijalankan.');
       if (res.status === 401) {
         setToken('');
         setDashboard(null);
@@ -136,7 +137,7 @@ export function OwnerPanelModal({
 
   const handleLogout = async () => {
     if (token) {
-      await fetch('/api/owner/logout', {
+      await fetch(apiUrl('/api/owner/logout'), {
         method: 'POST',
         headers: { Authorization: `Bearer ${token}` },
       }).catch(() => {});

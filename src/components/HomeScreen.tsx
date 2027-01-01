@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from 'react';
 import { Plus, LogIn, Radio, Shield, RefreshCw, Users } from 'lucide-react';
 import type { PublicRoomListItem } from '../shared/types.ts';
 import { WarKursiLogo, CreatorSticker, Chair3DSvg } from './GameAssets.tsx';
+import { apiUrl, safeJson } from '../utils/api.ts';
 
 export function HomeScreen({
   onCreateClick,
@@ -19,9 +20,9 @@ export function HomeScreen({
 
   const loadRooms = useCallback(async () => {
     try {
-      const res = await fetch('/api/rooms');
+      const res = await fetch(apiUrl('/api/rooms'));
       if (!res.ok) return;
-      const data = (await res.json()) as { rooms?: PublicRoomListItem[] };
+      const data = await safeJson<{ rooms?: PublicRoomListItem[] }>(res, '');
       setRooms(Array.isArray(data.rooms) ? data.rooms : []);
     } catch {
       // keep previous list silently on transient fetch error

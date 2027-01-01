@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { ArrowLeft, LogIn, Users, AlertCircle } from 'lucide-react';
 import type { MusicTrack, RoomState } from '../shared/types.ts';
 import { getOrCreateDeviceId } from '../utils/deviceId.ts';
+import { apiUrl, safeJson } from '../utils/api.ts';
 
 interface RoomPreview {
   code: string;
@@ -76,11 +77,14 @@ export function JoinRoomScreen({
       setPreviewError(null);
       const deviceId = getOrCreateDeviceId();
       fetch(
-        `/api/rooms/${encodeURIComponent(normalizedSlug)}?deviceId=${encodeURIComponent(deviceId)}`,
+        apiUrl(`/api/rooms/${encodeURIComponent(normalizedSlug)}?deviceId=${encodeURIComponent(deviceId)}`),
         { signal: controller.signal }
       )
         .then(async (res) => {
-          const data = (await res.json()) as RoomPreview & { error?: string };
+          const data = await safeJson<RoomPreview & { error?: string }>(
+            res,
+            'Room tidak ketemu.'
+          );
           if (!res.ok) throw new Error(data.error || 'Room tidak ketemu.');
           setPreview(data);
         })
@@ -115,7 +119,7 @@ export function JoinRoomScreen({
 
     setSubmitting(true);
     try {
-      const res = await fetch(`/api/rooms/${encodeURIComponent(normalizedSlug)}/join`, {
+      const res = await fetch(apiUrl(`/api/rooms/${encodeURIComponent(normalizedSlug)}/join`), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -123,13 +127,38 @@ export function JoinRoomScreen({
           deviceId: getOrCreateDeviceId(),
         }),
       });
-      const data = (await res.json()) as {
+      const data = await safeJson<{
         error?: string;
+        finished?: boolean;
         room?: RoomState;
         playerId?: string;
         existingPlayerId?: string;
         existingPlayerName?: string;
-      };
+      }>(res, 'Gagal masuk room.');
+      if (res.status === 409 && data.finished) {
+        setPreview((prev) =>
+          prev
+            ? { ...prev, phase: 'FINISHED' }
+            : {
+                code: normalizedSlug,
+                hostName: '',
+                playerCount: 0,
+                winnerCount: 1,
+                registrationClosed: true,
+                phase: 'FINISHED',
+                track: {
+                  trackId: '',
+                  trackName: '',
+                  artistName: '',
+                  artworkUrl: '',
+                  previewUrl: '',
+                  durationMs: 0,
+                  previewDurationSec: 30,
+                },
+              }
+        );
+        return;
+      }
       if (res.status === 409 && data.existingPlayerId && data.room) {
         setError(data.error || 'HP ini sudah terdaftar di room ini.');
         setExistingSession({

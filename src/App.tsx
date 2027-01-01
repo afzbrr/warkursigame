@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { ClientMessage, RoomPhase, RoomState, ServerMessage } from './shared/types.ts';
 import { gameAudio } from './audio/gameAudio.ts';
+import { wsUrl } from './utils/api.ts';
 import { HomeScreen } from './components/HomeScreen.tsx';
 import { CreateRoomScreen } from './components/CreateRoomScreen.tsx';
 import { JoinRoomScreen } from './components/JoinRoomScreen.tsx';
@@ -107,9 +108,7 @@ export default function App() {
         reconnectTimerRef.current = null;
       }
 
-      const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-      const wsUrl = `${protocol}//${window.location.host}/ws`;
-      const ws = new WebSocket(wsUrl);
+      const ws = new WebSocket(wsUrl('/ws'));
       wsRef.current = ws;
 
       ws.onopen = () => {
