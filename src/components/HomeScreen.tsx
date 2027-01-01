@@ -1,5 +1,5 @@
-import { useCallback, useEffect, useState } from 'react';
-import { Plus, LogIn, Radio, Shield, RefreshCw, Users } from 'lucide-react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
+import { Plus, LogIn, Radio, Shield, RefreshCw, Users, Trophy } from 'lucide-react';
 import type { PublicRoomListItem } from '../shared/types.ts';
 import { WarKursiLogo, CreatorSticker, Chair3DSvg } from './GameAssets.tsx';
 import { subscribePublicRooms } from '../services/firestoreGame.ts';
@@ -37,6 +37,15 @@ export function HomeScreen({
     return () => unsub();
   }, [subKey]);
 
+  const prizeRooms = useMemo(
+    () => rooms.filter((r) => r.gameMode !== 'FRIEND'),
+    [rooms]
+  );
+  const friendRooms = useMemo(
+    () => rooms.filter((r) => r.gameMode === 'FRIEND'),
+    [rooms]
+  );
+
   const getStatusBadge = (room: PublicRoomListItem) => {
     if (room.phase === 'FINISHED') {
       return { label: 'SELESAI', cls: 'bg-[#4B5565] text-white' };
@@ -48,6 +57,58 @@ export function HomeScreen({
       return { label: 'PENUH', cls: 'bg-[#E60012] text-white' };
     }
     return { label: 'BUKA', cls: 'bg-[#00C853] text-[#051C0D]' };
+  };
+
+  const renderRoomCard = (room: PublicRoomListItem, isFriend: boolean) => {
+    const badge = getStatusBadge(room);
+    const canJoin =
+      !room.registrationClosed &&
+      room.phase === 'LOBBY' &&
+      room.playerCount < room.maxPlayers;
+    return (
+      <div
+        key={room.code}
+        className={`flex items-center gap-2.5 bg-[#06153a] border-2 border-[#050814] rounded-xl px-3 py-2 ${
+          isFriend ? 'border-l-4 border-l-[#00C853]' : 'border-l-4 border-l-[#FFD600]'
+        }`}
+      >
+        <div className="min-w-0 flex-1 leading-tight">
+          <div className="flex items-center gap-1.5">
+            <span className="text-[13px] font-extrabold text-white truncate">
+              {room.roomName || room.hostName}
+            </span>
+            <span
+              className={`text-[8px] font-black px-1.5 py-0.5 rounded border border-[#050814] shrink-0 ${badge.cls}`}
+            >
+              {badge.label}
+            </span>
+          </div>
+          <div className="flex items-center gap-2 text-[10px] font-bold text-white/75 mt-0.5 tabular-nums">
+            <span className="font-mono text-[#FFD600]">{room.code}</span>
+            <span>·</span>
+            <span className="inline-flex items-center gap-1 text-[#00E676]">
+              <Users size={10} strokeWidth={3} />
+              {room.playerCount}/{room.maxPlayers}
+            </span>
+          </div>
+        </div>
+
+        <button
+          type="button"
+          disabled={!canJoin}
+          onClick={() => onJoinRoomCode(room.code)}
+          className={`btn-chunky px-2.5 min-h-[32px] text-[10px] rounded-lg shrink-0 ${
+            canJoin
+              ? isFriend
+                ? 'btn-chunky-green'
+                : 'btn-chunky-yellow'
+              : 'btn-chunky-dark opacity-60'
+          }`}
+        >
+          {canJoin ? 'MASUK' : badge.label}
+        </button>
+      </div>
+    );
   };
 
   return (
@@ -115,82 +176,66 @@ export function HomeScreen({
         </button>
       </div>
 
-      {/* Clean Text-Only DAFTAR ROOM */}
-      <div className="poster-panel mt-4 p-3 z-20 shrink-0">
-        <div className="flex items-center justify-between mb-2">
-          <span className="font-poster text-[13px] text-[#FFD600] tracking-wide">
-            DAFTAR ROOM ({rooms.length})
-          </span>
-          <button
-            type="button"
-            onClick={() => {
-              setLoadingRooms(true);
-              loadRooms();
-            }}
-            className="btn-chunky btn-chunky-dark min-w-[28px] min-h-[26px] px-1.5 rounded-lg text-[10px]"
-            aria-label="Segarkan daftar room"
-          >
-            <RefreshCw size={11} strokeWidth={3} />
-          </button>
+      {/* Separate Room Lists: ROOM BERHADIAH & ROOM SAMA TEMEN */}
+      <div className="flex flex-col gap-3 mt-4 z-20 shrink-0">
+        {/* 1. ROOM BERHADIAH */}
+        <div className="poster-panel p-3">
+          <div className="flex items-center justify-between mb-2">
+            <span className="flex items-center gap-1.5 font-poster text-[13px] text-[#FFD600] tracking-wide">
+              <Trophy size={14} strokeWidth={3} />
+              ROOM BERHADIAH ({prizeRooms.length})
+            </span>
+            <button
+              type="button"
+              onClick={() => {
+                setLoadingRooms(true);
+                loadRooms();
+              }}
+              className="btn-chunky btn-chunky-dark min-w-[28px] min-h-[26px] px-1.5 rounded-lg text-[10px]"
+              aria-label="Segarkan daftar room"
+            >
+              <RefreshCw size={11} strokeWidth={3} />
+            </button>
+          </div>
+
+          {loadingRooms && rooms.length === 0 ? (
+            <div className="py-3 text-center text-[12px] font-bold text-[#FFD600]">
+              Memuat room berhadiah...
+            </div>
+          ) : prizeRooms.length === 0 ? (
+            <div className="py-3 px-2 text-center text-[12px] font-semibold text-white/75 bg-[#06153a] border border-white/10 rounded-xl">
+              Belum ada room berhadiah. Pencet <span className="text-[#FFD600] font-bold">BUAT ROOM</span> → <span className="text-[#FFD600] font-bold">BERHADIAH</span>!
+            </div>
+          ) : (
+            <div className="flex flex-col gap-1.5 max-h-[200px] overflow-y-auto show-scroll pr-0.5">
+              {prizeRooms.map((room) => renderRoomCard(room, false))}
+            </div>
+          )}
         </div>
 
-        {loadingRooms && rooms.length === 0 ? (
-          <div className="py-3 text-center text-[12px] font-bold text-[#FFD600]">
-            Memuat daftar room...
+        {/* 2. ROOM SAMA TEMEN */}
+        <div className="poster-panel p-3">
+          <div className="flex items-center justify-between mb-2">
+            <span className="flex items-center gap-1.5 font-poster text-[13px] text-[#00E676] tracking-wide">
+              <Users size={14} strokeWidth={3} />
+              ROOM SAMA TEMEN ({friendRooms.length})
+            </span>
           </div>
-        ) : rooms.length === 0 ? (
-          <div className="py-3.5 px-2 text-center text-[12px] font-semibold text-white/75 bg-[#06153a] border border-white/10 rounded-xl">
-            Belum ada room aktif. Pencet <span className="text-[#FFD600] font-bold">BUAT ROOM</span> untuk mulai!
-          </div>
-        ) : (
-          <div className="flex flex-col gap-1.5 max-h-[250px] overflow-y-auto show-scroll pr-0.5">
-            {rooms.map((room) => {
-              const badge = getStatusBadge(room);
-              const canJoin =
-                !room.registrationClosed &&
-                room.phase === 'LOBBY' &&
-                room.playerCount < room.maxPlayers;
-              return (
-                <div
-                  key={room.code}
-                  className="flex items-center gap-2.5 bg-[#06153a] border-2 border-[#050814] rounded-xl px-3 py-2"
-                >
-                  <div className="min-w-0 flex-1 leading-tight">
-                    <div className="flex items-center gap-1.5">
-                      <span className="text-[13px] font-extrabold text-white truncate">
-                        {room.roomName || room.hostName}
-                      </span>
-                      <span
-                        className={`text-[8px] font-black px-1.5 py-0.5 rounded border border-[#050814] shrink-0 ${badge.cls}`}
-                      >
-                        {badge.label}
-                      </span>
-                    </div>
-                    <div className="flex items-center gap-2 text-[10px] font-bold text-white/75 mt-0.5 tabular-nums">
-                      <span className="font-mono text-[#FFD600]">{room.code}</span>
-                      <span>·</span>
-                      <span className="inline-flex items-center gap-1 text-[#00E676]">
-                        <Users size={10} strokeWidth={3} />
-                        {room.playerCount}/{room.maxPlayers}
-                      </span>
-                    </div>
-                  </div>
 
-                  <button
-                    type="button"
-                    disabled={!canJoin}
-                    onClick={() => onJoinRoomCode(room.code)}
-                    className={`btn-chunky px-2.5 min-h-[32px] text-[10px] rounded-lg shrink-0 ${
-                      canJoin ? 'btn-chunky-yellow' : 'btn-chunky-dark opacity-60'
-                    }`}
-                  >
-                    {canJoin ? 'MASUK' : badge.label}
-                  </button>
-                </div>
-              );
-            })}
-          </div>
-        )}
+          {loadingRooms && rooms.length === 0 ? (
+            <div className="py-3 text-center text-[12px] font-bold text-[#00E676]">
+              Memuat room sama temen...
+            </div>
+          ) : friendRooms.length === 0 ? (
+            <div className="py-3 px-2 text-center text-[12px] font-semibold text-white/75 bg-[#06153a] border border-white/10 rounded-xl">
+              Belum ada room sama temen. Pencet <span className="text-[#00E676] font-bold">BUAT ROOM</span> → <span className="text-[#00E676] font-bold">SAMA TEMEN</span>!
+            </div>
+          ) : (
+            <div className="flex flex-col gap-1.5 max-h-[200px] overflow-y-auto show-scroll pr-0.5">
+              {friendRooms.map((room) => renderRoomCard(room, true))}
+            </div>
+          )}
+        </div>
       </div>
 
       {/* Compact How-To-Play Section */}
@@ -203,7 +248,7 @@ export function HomeScreen({
             {
               num: '1',
               cls: 'bg-[#0070FF] text-white',
-              text: 'Buat room (isi nama room, nama kamu, hadiah & lagu) atau masuk lewat Daftar Room.',
+              text: 'Pilih mode Main Berhadiah (host mantau) atau Main Sama Temen (tanpa hadiah, host ikut main).',
             },
             {
               num: '2',

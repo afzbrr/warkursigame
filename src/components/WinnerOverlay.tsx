@@ -117,6 +117,8 @@ export function WinnerOverlay({
 }) {
   const [revealedCount, setRevealedCount] = useState(0);
   const [burstKey, setBurstKey] = useState(0);
+  const isFriendMode =
+    room.gameMode === 'FRIEND' || room.prizes.every((p) => !String(p ?? '').trim());
 
   // Build exact winner list 1..room.winnerCount (with defensive fallback ordering from determination rounds)
   const rankedWinners = useMemo(() => {
@@ -285,14 +287,16 @@ export function WinnerOverlay({
                   </div>
                 </div>
 
-                {/* Right: Prize (15px) */}
-                <div
-                  className={`relative z-10 shrink-0 max-w-[38%] text-right text-[15px] font-extrabold leading-tight truncate ${
-                    rank === 1 ? 'text-[#7A000A]' : 'text-[#FFE84D]'
-                  }`}
-                >
-                  {prize}
-                </div>
+                {/* Right: Prize (15px, hidden in MAIN SAMA TEMEN mode) */}
+                {!isFriendMode && prize && (
+                  <div
+                    className={`relative z-10 shrink-0 max-w-[38%] text-right text-[15px] font-extrabold leading-tight truncate ${
+                      rank === 1 ? 'text-[#7A000A]' : 'text-[#FFE84D]'
+                    }`}
+                  >
+                    {prize}
+                  </div>
+                )}
               </div>
             );
           })}

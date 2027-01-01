@@ -1,3 +1,5 @@
+export type GameMode = 'PRIZE' | 'FRIEND';
+
 export type RoomPhase =
   | 'LOBBY'
   | 'WAITING_READY'
@@ -49,7 +51,8 @@ export interface RoomState {
   hostName: string;
   winnerCount: number; // custom 1..20
   maxPlayers: number; // custom 2..50
-  prizes: string[]; // length === winnerCount
+  gameMode?: GameMode;
+  prizes: string[]; // length === winnerCount (all empty strings for FRIEND mode)
   regDurationMin: number; // custom 1..60
   allowEarlyClose: boolean; // whether host can close registration before timer ends
   regEndsAt: number; // server timestamp ms
@@ -108,6 +111,7 @@ export interface PublicRoomListItem {
   playerCount: number;
   maxPlayers: number;
   winnerCount: number;
+  gameMode?: GameMode;
   phase: RoomPhase;
   registrationClosed: boolean;
   trackName: string;

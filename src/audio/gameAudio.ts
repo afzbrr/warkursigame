@@ -231,8 +231,12 @@ class GameAudioEngine {
     const startPlayback = () => {
       if (!this.isMusicPlaying) return;
       const dur = Number.isFinite(el.duration) && el.duration > 1 ? el.duration : 29.8;
+      // Only wrap back to 0 after reaching the actual end of the clip (never mid-clip!)
+      const targetTime = safeOffset < dur - 0.15 ? safeOffset : safeOffset % dur;
       try {
-        el.currentTime = safeOffset % dur;
+        if (Math.abs(el.currentTime - targetTime) > 0.35) {
+          el.currentTime = targetTime;
+        }
       } catch {
         // ignore seek before ready
       }
@@ -264,14 +268,16 @@ class GameAudioEngine {
       };
       this.pendingMetaHandler = onMeta;
       el.addEventListener('loadedmetadata', onMeta);
-      // Try starting immediately as well to preserve mobile playback eligibility
-      el.play().catch(() => {});
+      // Only play immediately when starting at 0:00; when resuming mid-clip wait for metadata so it never restarts from beginning
+      if (safeOffset < 0.25) {
+        el.play().catch(() => {});
+      }
       this.clearStallTimer();
       this.stallTimer = window.setTimeout(() => {
         if (this.isMusicPlaying && el.paused) {
           this.startFallbackBeat();
         }
-      }, 1800);
+      }, 2200);
     }
   }
 

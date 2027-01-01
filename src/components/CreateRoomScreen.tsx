@@ -10,11 +10,11 @@ import {
   Volume2,
   Users,
 } from 'lucide-react';
-import type { MusicTrack, RoomState } from '../shared/types.ts';
+import type { GameMode, MusicTrack, RoomState } from '../shared/types.ts';
 import { gameAudio } from '../audio/gameAudio.ts';
 import { getOrCreateDeviceId } from '../utils/deviceId.ts';
 import { createRoomInFirestore } from '../services/firestoreGame.ts';
-import { VinylMusicWidget, formatDurationMs } from './GameAssets.tsx';
+import { VinylMusicWidget } from './GameAssets.tsx';
 
 export function CreateRoomScreen({
   onBack,
@@ -23,6 +23,7 @@ export function CreateRoomScreen({
   onBack: () => void;
   onRoomCreated: (room: RoomState, playerId: string) => void;
 }) {
+  const [gameMode, setGameMode] = useState<GameMode>('PRIZE');
   const [roomName, setRoomName] = useState('');
   const [hostName, setHostName] = useState('');
   const [maxPlayers, setMaxPlayers] = useState<number | null>(null);
@@ -32,6 +33,8 @@ export function CreateRoomScreen({
   const [prizes, setPrizes] = useState<string[]>([]);
   const [regDurationMin, setRegDurationMin] = useState<number | null>(null);
   const [regInput, setRegInput] = useState('');
+
+  const isFriendMode = gameMode === 'FRIEND';
 
   const [searchQuery, setSearchQuery] = useState('');
   const [searchResults, setSearchResults] = useState<MusicTrack[]>([]);
@@ -249,7 +252,7 @@ export function CreateRoomScreen({
       return;
     }
     if (!hostName.trim()) {
-      setFormError('Isi nama host (pemantau) dulu ya!');
+      setFormError(isFriendMode ? 'Isi nama kamu dulu ya!' : 'Isi nama host (pemantau) dulu ya!');
       return;
     }
     if (!maxPlayers) {
@@ -286,10 +289,13 @@ export function CreateRoomScreen({
         deviceId: getOrCreateDeviceId(),
         maxPlayers,
         winnerCount,
-        prizes: Array.from(
-          { length: winnerCount },
-          (_, i) => (prizes[i] || '').trim() || `Hadiah Juara ${i + 1}`
-        ),
+        gameMode,
+        prizes: isFriendMode
+          ? Array.from({ length: winnerCount }, () => '')
+          : Array.from(
+              { length: winnerCount },
+              (_, i) => (prizes[i] || '').trim() || `Hadiah Juara ${i + 1}`
+            ),
         regDurationMin,
         track: selectedTrack,
       });
@@ -331,6 +337,54 @@ export function CreateRoomScreen({
       </div>
 
       <form onSubmit={handleSubmit} className="flex flex-col gap-3 flex-1">
+        {/* 0. Mode Selector: MAIN BERHADIAH vs MAIN SAMA TEMEN */}
+        <div className="poster-panel p-3 flex flex-col gap-2">
+          <div className="text-[11px] font-extrabold text-[#FFD600] uppercase tracking-wide">
+            Pilih Mode Permainan
+          </div>
+          <div className="grid grid-cols-2 gap-2">
+            <button
+              type="button"
+              onClick={() => setGameMode('PRIZE')}
+              className={`btn-chunky flex-col gap-0.5 py-2.5 px-2 rounded-xl min-h-[64px] ${
+                gameMode === 'PRIZE' ? 'btn-chunky-yellow' : 'btn-chunky-dark'
+              }`}
+            >
+              <div className="flex items-center gap-1 text-[12px] font-black leading-none">
+                <Trophy size={14} strokeWidth={3} />
+                <span>BERHADIAH</span>
+              </div>
+              <span
+                className={`text-[9px] font-bold leading-tight text-center ${
+                  gameMode === 'PRIZE' ? 'text-[#050814]/85' : 'text-white/65'
+                }`}
+              >
+                Pakai hadiah · Host mantau
+              </span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setGameMode('FRIEND')}
+              className={`btn-chunky flex-col gap-0.5 py-2.5 px-2 rounded-xl min-h-[64px] ${
+                gameMode === 'FRIEND' ? 'btn-chunky-green' : 'btn-chunky-dark'
+              }`}
+            >
+              <div className="flex items-center gap-1 text-[12px] font-black leading-none">
+                <Users size={14} strokeWidth={3} />
+                <span>SAMA TEMEN</span>
+              </div>
+              <span
+                className={`text-[9px] font-bold leading-tight text-center ${
+                  gameMode === 'FRIEND' ? 'text-[#051C0D]/85' : 'text-white/65'
+                }`}
+              >
+                Tanpa hadiah · Host ikut main
+              </span>
+            </button>
+          </div>
+        </div>
+
         {/* 1. Room Name & Your Name (Host) */}
         <div className="poster-panel p-3.5 flex flex-col gap-3">
           <div>
@@ -340,7 +394,7 @@ export function CreateRoomScreen({
             <input
               type="text"
               className="poster-input h-[42px]"
-              placeholder="Contoh: Room Seru RT 05"
+              placeholder={isFriendMode ? 'Contoh: Mabar Kelas 9A' : 'Contoh: Room Seru RT 05'}
               maxLength={28}
               value={roomName}
               onChange={(e) => setRoomName(e.target.value)}
@@ -349,19 +403,21 @@ export function CreateRoomScreen({
           </div>
           <div>
             <label className="block text-[11px] font-extrabold text-[#FFD600] mb-1.5 uppercase tracking-wide">
-              Nama Host (Pemantau)
+              {isFriendMode ? 'Nama Kamu (Host)' : 'Nama Host (Pemantau)'}
             </label>
             <input
               type="text"
               className="poster-input h-[42px]"
-              placeholder="Contoh: Faiz, Admin, Host..."
+              placeholder={isFriendMode ? 'Contoh: Faiz, Budi, Siti...' : 'Contoh: Faiz, Admin, Host...'}
               maxLength={18}
               value={hostName}
               onChange={(e) => setHostName(e.target.value)}
               required
             />
             <p className="text-[10px] font-semibold text-white/65 mt-1">
-              Pembuat room cuma memantau jalannya game (tidak ikut bermain).
+              {isFriendMode
+                ? 'Pembuat room langsung ikut bermain bersama teman.'
+                : 'Pembuat room cuma memantau jalannya game (tidak ikut bermain).'}
             </p>
           </div>
         </div>
@@ -515,42 +571,44 @@ export function CreateRoomScreen({
             </div>
           </div>
 
-          <div className="border-t border-white/10 pt-3">
-            <div className="text-[11px] font-extrabold text-[#FFD600] mb-2 uppercase tracking-wide">
-              Daftar Hadiah
+          {!isFriendMode && (
+            <div className="border-t border-white/10 pt-3">
+              <div className="text-[11px] font-extrabold text-[#FFD600] mb-2 uppercase tracking-wide">
+                Daftar Hadiah
+              </div>
+              {winnerCount && winnerCount > 0 ? (
+                <div className="flex flex-col gap-2 max-h-[175px] overflow-y-auto show-scroll pr-0.5">
+                  {Array.from({ length: winnerCount }, (_, i) => (
+                    <div key={i} className="flex items-center gap-2">
+                      <span
+                        className={`rounded-lg border-2 border-[#050814] h-[38px] flex items-center justify-center text-[11px] font-black shrink-0 w-[46px] tabular-nums ${
+                          i === 0
+                            ? 'bg-[#FFD600] text-[#050814]'
+                            : i === 1
+                              ? 'bg-[#19A0FF] text-white'
+                              : 'bg-[#E60012] text-white'
+                        }`}
+                      >
+                        #{i + 1}
+                      </span>
+                      <input
+                        type="text"
+                        className="poster-input h-[38px] py-0 px-3 text-[13px] min-w-0 flex-1"
+                        placeholder={`Hadiah juara ${i + 1}...`}
+                        maxLength={60}
+                        value={prizes[i] ?? ''}
+                        onChange={(e) => handlePrizeChange(i, e.target.value)}
+                      />
+                    </div>
+                  ))}
+                </div>
+              ) : (
+                <div className="text-[12px] font-semibold text-white/60 py-1">
+                  Pilih atau isi jumlah pemenang dulu untuk mengisi hadiah.
+                </div>
+              )}
             </div>
-            {winnerCount && winnerCount > 0 ? (
-              <div className="flex flex-col gap-2 max-h-[175px] overflow-y-auto show-scroll pr-0.5">
-                {Array.from({ length: winnerCount }, (_, i) => (
-                  <div key={i} className="flex items-center gap-2">
-                    <span
-                      className={`rounded-lg border-2 border-[#050814] h-[38px] flex items-center justify-center text-[11px] font-black shrink-0 w-[46px] tabular-nums ${
-                        i === 0
-                          ? 'bg-[#FFD600] text-[#050814]'
-                          : i === 1
-                            ? 'bg-[#19A0FF] text-white'
-                            : 'bg-[#E60012] text-white'
-                      }`}
-                    >
-                      #{i + 1}
-                    </span>
-                    <input
-                      type="text"
-                      className="poster-input h-[38px] py-0 px-3 text-[13px] min-w-0 flex-1"
-                      placeholder={`Hadiah juara ${i + 1}...`}
-                      maxLength={60}
-                      value={prizes[i] ?? ''}
-                      onChange={(e) => handlePrizeChange(i, e.target.value)}
-                    />
-                  </div>
-                ))}
-              </div>
-            ) : (
-              <div className="text-[12px] font-semibold text-white/60 py-1">
-                Pilih atau isi jumlah pemenang dulu untuk mengisi hadiah.
-              </div>
-            )}
-          </div>
+          )}
         </div>
 
         {/* 4. Spotify-style Real Music Search */}
@@ -674,13 +732,16 @@ export function CreateRoomScreen({
                           {track.artistName}
                         </div>
                       </div>
-                      <div className="font-mono text-[11px] font-bold text-white/75 tabular-nums shrink-0 pr-1">
-                        {formatDurationMs(track.durationMs)}
+                      <div className="font-mono text-[10px] font-bold text-white/75 tabular-nums shrink-0 pr-1">
+                        ~30 dtk
                       </div>
                     </button>
                   ))}
                 </div>
               )}
+              <p className="mt-2 text-[10px] font-semibold text-white/60 leading-snug">
+                Catatan: Katalog lagu publik (iTunes) hanya menyediakan audio preview ±30 detik, otomatis lanjut antar ronde sampai habis lalu mengulang.
+              </p>
             </div>
           )}
         </div>

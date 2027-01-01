@@ -106,6 +106,8 @@ export function WarKursi3DRoom({
     ? Math.max(0, room.players.length - 1)
     : Math.max(1, room.chairs.length);
 
+  const isFriendMode =
+    room.gameMode === 'FRIEND' || room.prizes.every((p) => !String(p ?? '').trim());
   const shareUrl = `${PUBLIC_APP_URL}/${room.code}`;
   const prizeSummary =
     room.prizes.length <= 1
@@ -116,8 +118,9 @@ export function WarKursi3DRoom({
   const shareText = [
     'Ayo ikut WAR KURSI GAME!',
     `Room: ${room.roomName || room.hostName} (Maks. ${room.maxPlayers} peserta)`,
+    `Mode: ${isFriendMode ? 'Main Sama Temen (Tanpa Hadiah)' : 'Main Berhadiah'}`,
     `Waktu daftar: ${room.regDurationMin} menit`,
-    `Hadiah: ${prizeSummary}`,
+    ...(isFriendMode ? [] : [`Hadiah: ${prizeSummary}`]),
     '',
     'Klik link ini untuk langsung masuk:',
     shareUrl,
@@ -1114,9 +1117,15 @@ export function WarKursi3DRoom({
             </div>
 
             <div className="flex items-center gap-1">
-              <div className="sticker-tag bg-[#E60012] text-white px-2 py-0.5 rounded-md text-[9px] rotate-1 max-w-[155px]">
-                <span className="truncate">HADIAH #1: {room.prizes[0] || 'Juara 1'}</span>
-              </div>
+              {isFriendMode ? (
+                <div className="sticker-tag bg-[#0070FF] text-white px-2 py-0.5 rounded-md text-[9px] rotate-1 max-w-[155px]">
+                  <span className="truncate">MAIN SAMA TEMEN</span>
+                </div>
+              ) : (
+                <div className="sticker-tag bg-[#E60012] text-white px-2 py-0.5 rounded-md text-[9px] rotate-1 max-w-[155px]">
+                  <span className="truncate">HADIAH #1: {room.prizes[0] || 'Juara 1'}</span>
+                </div>
+              )}
               <button
                 type="button"
                 onClick={onOpenOwner}

@@ -19,6 +19,7 @@ import { db, handleFirestoreError, OperationType } from '../firebase.ts';
 import {
   PLAYER_COLORS,
   type ChairState,
+  type GameMode,
   type MusicTrack,
   type OwnerDashboardData,
   type OwnerRoomSummary,
@@ -29,6 +30,11 @@ import {
   type WinnerEntry,
   type WinnerHistoryRecord,
 } from '../shared/types.ts';
+
+export function inferGameMode(prizes: string[] | undefined): GameMode {
+  if (!Array.isArray(prizes) || prizes.length === 0) return 'FRIEND';
+  return prizes.every((p) => !String(p ?? '').trim()) ? 'FRIEND' : 'PRIZE';
+}
 
 const ROUND_INTRO_MS = 2200;
 const GRAB_DEADLINE_MS = 5500;
@@ -112,6 +118,7 @@ function toRoomState(roomDoc: RoomDoc, players: PlayerState[]): RoomState {
     hostName: roomDoc.hostName,
     winnerCount: roomDoc.winnerCount,
     maxPlayers: roomDoc.maxPlayers,
+    gameMode: inferGameMode(roomDoc.prizes),
     prizes: roomDoc.prizes,
     regDurationMin: roomDoc.regDurationMin,
     allowEarlyClose: true,
@@ -176,6 +183,7 @@ export function subscribePublicRooms(
           playerCount: data.playerCount ?? 0,
           maxPlayers: data.maxPlayers ?? 12,
           winnerCount: data.winnerCount ?? 1,
+          gameMode: inferGameMode(data.prizes),
           phase: data.phase,
           registrationClosed: Boolean(data.registrationClosed),
           trackName: data.track?.trackName || '',
@@ -222,22 +230,27 @@ export async function createRoomInFirestore(params: {
   deviceId: string;
   maxPlayers: number;
   winnerCount: number;
+  gameMode?: GameMode;
   prizes: string[];
   regDurationMin: number;
   track: MusicTrack;
 }): Promise<{ room: RoomState; playerId: string }> {
   const roomName = sanitizeText(params.roomName, 28);
   const hostName = sanitizeText(params.hostName, 18);
+  const gameMode: GameMode = params.gameMode === 'FRIEND' ? 'FRIEND' : 'PRIZE';
+  const isFriendMode = gameMode === 'FRIEND';
   if (!roomName) throw new Error('Isi nama room dulu ya!');
-  if (!hostName) throw new Error('Isi nama kamu (host) dulu ya!');
+  if (!hostName) throw new Error(isFriendMode ? 'Isi nama kamu dulu ya!' : 'Isi nama host (pemantau) dulu ya!');
 
   const maxPlayers = Math.max(2, Math.min(50, Math.round(params.maxPlayers)));
   const winnerCount = Math.max(1, Math.min(20, Math.round(params.winnerCount)));
   const regDurationMin = Math.max(1, Math.min(60, Math.round(params.regDurationMin)));
-  const prizes = Array.from({ length: winnerCount }, (_, i) => {
-    const p = sanitizeText(params.prizes[i], 60);
-    return p || `Hadiah Juara ${i + 1}`;
-  });
+  const prizes = isFriendMode
+    ? Array.from({ length: winnerCount }, () => '')
+    : Array.from({ length: winnerCount }, (_, i) => {
+        const p = sanitizeText(params.prizes[i], 60);
+        return p || `Hadiah Juara ${i + 1}`;
+      });
   const track = sanitizeTrack(params.track);
   const cleanDeviceId = params.deviceId.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 80) || makeId('dev');
 
@@ -249,7 +262,7 @@ export async function createRoomInFirestore(params: {
   }
 
   const now = Date.now();
-  const hostId = makeId('host');
+  const hostId = makeId(isFriendMode ? 'p' : 'host');
 
   const roomDoc: RoomDoc = {
     code,
@@ -268,7 +281,7 @@ export async function createRoomInFirestore(params: {
     round: 1,
     isWinnerZone: false,
     chairs: [],
-    playerCount: 0,
+    playerCount: isFriendMode ? 1 : 0,
     musicStartAt: null,
     musicStopAt: null,
     trackOffsetSec: 0,
@@ -277,10 +290,48 @@ export async function createRoomInFirestore(params: {
     roundResultEndsAt: null,
     lastEliminatedIds: [],
     lastEliminatedNames: [],
-    lastEventMessage: 'Room siap! Bagikan link ke peserta!',
+    lastEventMessage: isFriendMode
+      ? 'Room siap! Ajak teman-temanmu masuk!'
+      : 'Room siap! Bagikan link ke peserta!',
     createdAt: now,
     updatedAt: now,
   };
+
+  if (isFriendMode) {
+    const colorPick = PLAYER_COLORS[0];
+    const hostPlayer: PlayerState = {
+      id: hostId,
+      name: hostName,
+      color: colorPick.body,
+      accentColor: colorPick.accent,
+      isHost: true,
+      isBot: false,
+      connected: true,
+      readyAudio: false,
+      alive: true,
+      chairIndex: null,
+      eliminatedRound: null,
+      winnerRank: null,
+      joinedAt: now,
+      orbitAngleOffset: 0,
+    };
+
+    try {
+      const batch = writeBatch(db);
+      batch.set(doc(db, 'rooms', code), roomDoc);
+      batch.set(doc(db, 'rooms', code, 'players', hostId), hostPlayer);
+      batch.set(doc(db, 'rooms', code, 'devices', cleanDeviceId), {
+        playerId: hostId,
+        playerName: hostName,
+        claimedAt: now,
+      });
+      await batch.commit();
+    } catch (err) {
+      handleFirestoreError(err, OperationType.CREATE, `rooms/${code}`);
+    }
+
+    return { room: toRoomState(roomDoc, [hostPlayer]), playerId: hostId };
+  }
 
   try {
     await setDoc(doc(db, 'rooms', code), roomDoc);
@@ -288,8 +339,7 @@ export async function createRoomInFirestore(params: {
     handleFirestoreError(err, OperationType.CREATE, `rooms/${code}`);
   }
 
-  // Note: room creator is a monitor-only host (NOT added to players/devices, never plays or takes a slot)
-  void cleanDeviceId;
+  // PRIZE mode: room creator is monitor-only host (NOT added to players/devices, never plays)
   return { room: toRoomState(roomDoc, []), playerId: hostId };
 }
 
@@ -961,12 +1011,13 @@ export async function hostAdvanceOrFinish(code: string): Promise<void> {
         });
       }
       if (finalRank !== null && finalRank >= 1 && finalRank <= roomDoc.winnerCount) {
+        const isFriendMode = inferGameMode(roomDoc.prizes) === 'FRIEND';
         winnerEntries.push({
           rank: finalRank,
           playerId: p.id,
           name: p.name,
           color: p.color,
-          prize: roomDoc.prizes[finalRank - 1] || `Hadiah Juara ${finalRank}`,
+          prize: isFriendMode ? '' : (roomDoc.prizes[finalRank - 1] || `Hadiah Juara ${finalRank}`),
         });
       }
     }
