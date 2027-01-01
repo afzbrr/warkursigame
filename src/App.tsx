@@ -182,9 +182,18 @@ export default function App() {
     [resetToHome, showTempNotice]
   );
 
-  // Sync audio playback & exact timestamped stop time
+  // Sync audio playback & exact timestamped stop time (only re-runs when playback-relevant fields change!)
+  const roomCode = room?.code || '';
+  const roomPhase = room?.phase ?? null;
+  const roomRound = room?.round ?? 0;
+  const roomMusicStartAt = room?.musicStartAt ?? null;
+  const roomMusicStopAt = room?.musicStopAt ?? null;
+  const roomTrackOffsetSec = room?.trackOffsetSec ?? 0;
+  const roomTrackPreviewUrl = room?.track.previewUrl || '';
+  const roomLastEliminatedCount = room?.lastEliminatedIds.length ?? 0;
+
   useEffect(() => {
-    if (!room) {
+    if (!roomCode || !roomPhase) {
       gameAudio.pause();
       if (stopAudioTimerRef.current !== null) {
         clearTimeout(stopAudioTimerRef.current);
@@ -194,39 +203,38 @@ export default function App() {
       return;
     }
 
-    if (room.track.previewUrl) {
-      gameAudio.preload(room.track.previewUrl);
+    if (roomTrackPreviewUrl) {
+      gameAudio.preload(roomTrackPreviewUrl);
     }
 
     const prevPhase = prevPhaseRef.current;
-    const phase = room.phase;
-    prevPhaseRef.current = phase;
+    prevPhaseRef.current = roomPhase;
 
     if (stopAudioTimerRef.current !== null) {
       clearTimeout(stopAudioTimerRef.current);
       stopAudioTimerRef.current = null;
     }
 
-    if (phase !== 'GRAB_CHAIRS') {
+    if (roomPhase !== 'GRAB_CHAIRS') {
       seatLockRef.current = null;
       setOptimisticChairIndex(null);
     }
 
-    if (phase === 'PLAYING_MUSIC') {
+    if (roomPhase === 'PLAYING_MUSIC') {
       const now = Date.now();
-      const elapsedSinceStart = room.musicStartAt
-        ? Math.max(0, (now - room.musicStartAt) / 1000)
+      const elapsedSinceStart = roomMusicStartAt
+        ? Math.max(0, (now - roomMusicStartAt) / 1000)
         : 0;
-      const startOffset = room.trackOffsetSec + elapsedSinceStart;
+      const startOffset = roomTrackOffsetSec + elapsedSinceStart;
 
       // Start song fresh at 0:00 when round 1 begins; otherwise sync live to exact timestamp offset
       if (prevPhase !== 'PLAYING_MUSIC') {
-        const targetOffset = room.round === 1 && elapsedSinceStart < 0.8 ? 0 : startOffset;
-        gameAudio.playFromOffset(room.track.previewUrl, targetOffset);
+        const targetOffset = roomRound === 1 && elapsedSinceStart < 0.8 ? 0 : startOffset;
+        gameAudio.playFromOffset(roomTrackPreviewUrl, targetOffset);
       }
 
-      if (room.musicStopAt) {
-        const msUntilStop = room.musicStopAt - now;
+      if (roomMusicStopAt) {
+        const msUntilStop = roomMusicStopAt - now;
         if (msUntilStop > 0) {
           stopAudioTimerRef.current = window.setTimeout(() => {
             gameAudio.pause();
@@ -235,32 +243,42 @@ export default function App() {
           gameAudio.pause();
         }
       }
-    } else if (phase === 'GRAB_CHAIRS') {
+    } else if (roomPhase === 'GRAB_CHAIRS') {
       gameAudio.pause();
       if (prevPhase === 'PLAYING_MUSIC') {
         gameAudio.sfxStopBuzzer();
       }
-    } else if (phase === 'ROUND_RESULT') {
+    } else if (roomPhase === 'ROUND_RESULT') {
       gameAudio.pause();
-      if (prevPhase !== 'ROUND_RESULT' && room.lastEliminatedIds.length > 0) {
+      if (prevPhase !== 'ROUND_RESULT' && roomLastEliminatedCount > 0) {
         gameAudio.sfxEliminated();
         setConfettiKey((k) => k + 1);
       }
-    } else if (phase === 'FINISHED') {
+    } else if (roomPhase === 'FINISHED') {
       gameAudio.pause();
-    } else if (phase === 'LOBBY' || phase === 'WAITING_READY') {
-      if (audioReady && room.track.previewUrl) {
-        gameAudio.playContinuousLoop(room.track.previewUrl);
+    } else if (roomPhase === 'LOBBY' || roomPhase === 'WAITING_READY') {
+      if (audioReady && roomTrackPreviewUrl) {
+        gameAudio.playContinuousLoop(roomTrackPreviewUrl);
       }
-      if (prevPhase === 'FINISHED' && phase === 'LOBBY') {
+      if (prevPhase === 'FINISHED' && roomPhase === 'LOBBY') {
         setAudioReady(false);
       }
-    } else if (phase === 'ROUND_INTRO') {
+    } else if (roomPhase === 'ROUND_INTRO') {
       gameAudio.pause();
     }
-  }, [room, audioReady]);
+  }, [
+    roomCode,
+    roomPhase,
+    roomRound,
+    roomMusicStartAt,
+    roomMusicStopAt,
+    roomTrackOffsetSec,
+    roomTrackPreviewUrl,
+    roomLastEliminatedCount,
+    audioReady,
+  ]);
 
-  // Host-authoritative game loop timers (runs directly via Firestore, no separate Node server needed!)
+  // Host-authoritative game loop timers (runs directly via Firestore on room creator client!)
   useEffect(() => {
     if (phaseTimerRef.current !== null) {
       clearTimeout(phaseTimerRef.current);
@@ -271,7 +289,8 @@ export default function App() {
       return;
     }
 
-    const isHost = room.players.some((p) => p.id === playerId && p.isHost);
+    const isHost =
+      room.hostId === playerId || room.players.some((p) => p.id === playerId && p.isHost);
     if (!isHost) {
       return;
     }
@@ -362,7 +381,8 @@ export default function App() {
 
   const enterRoom = useCallback(
     (nextRoom: RoomState, pid: string) => {
-      const isHostEntering = nextRoom.players.some((p) => p.id === pid && p.isHost);
+      const isHostEntering =
+        nextRoom.hostId === pid || nextRoom.players.some((p) => p.id === pid && p.isHost);
       prevTakenChairIdsRef.current = new Map(
         nextRoom.chairs.map((c) => [c.index, c.takenByPlayerId])
       );
@@ -384,7 +404,7 @@ export default function App() {
       gameAudio.playContinuousLoop(room.track.previewUrl);
     }
     setAudioReady(true);
-    if (room && playerId) {
+    if (room && playerId && room.players.some((p) => p.id === playerId)) {
       markPlayerReadyAudio(room.code, playerId).catch(() => {});
     }
   }, [room, playerId]);
@@ -410,7 +430,7 @@ export default function App() {
     if (!room) return;
     gameAudio.unlock(room.track.previewUrl);
     setAudioReady(true);
-    if (playerId) {
+    if (playerId && room.players.some((p) => p.id === playerId)) {
       markPlayerReadyAudio(room.code, playerId).catch(() => {});
     }
     if (room.phase === 'PLAYING_MUSIC') {
@@ -436,6 +456,11 @@ export default function App() {
   const handleTapChair = useCallback(
     async (chairIndex: number) => {
       if (!room || !playerId) return;
+      const self = room.players.find((p) => p.id === playerId);
+
+      // Monitor-only room creator never participates or triggers tap alerts
+      if (room.hostId === playerId && !self) return;
+
       if (room.phase === 'PLAYING_MUSIC' || room.phase === 'ROUND_INTRO') {
         gameAudio.sfxEarlyTap();
         if (typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') {
@@ -450,11 +475,9 @@ export default function App() {
       }
 
       if (room.phase !== 'GRAB_CHAIRS') return;
-
-      const self = room.players.find((p) => p.id === playerId);
       if (!self || !self.alive) return;
 
-      // Never allow double/multi-tap to un-sit or fire duplicate transactions!
+      // Repeated taps (2x, 3x, etc.) keep the player firmly seated — never stand up or error!
       const alreadyOwnedChair = room.chairs.find((c) => c.takenByPlayerId === playerId);
       if (self.chairIndex !== null || alreadyOwnedChair) {
         const confirmedIdx = self.chairIndex ?? alreadyOwnedChair?.index ?? chairIndex;
@@ -470,6 +493,8 @@ export default function App() {
 
       const activeLock = seatLockRef.current;
       if (activeLock && activeLock.code === room.code && activeLock.round === room.round) {
+        // Keep sitting on the locked chair while transaction confirms — ignore spam taps cleanly!
+        setOptimisticChairIndex(activeLock.chairIndex);
         return;
       }
 

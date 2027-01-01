@@ -249,7 +249,7 @@ export function CreateRoomScreen({
       return;
     }
     if (!hostName.trim()) {
-      setFormError('Isi nama kamu (host) dulu biar kalau menang namamu tampil!');
+      setFormError('Isi nama host (pemantau) dulu ya!');
       return;
     }
     if (!maxPlayers) {
@@ -349,17 +349,20 @@ export function CreateRoomScreen({
           </div>
           <div>
             <label className="block text-[11px] font-extrabold text-[#FFD600] mb-1.5 uppercase tracking-wide">
-              Nama Kamu (Host)
+              Nama Host (Pemantau)
             </label>
             <input
               type="text"
               className="poster-input h-[42px]"
-              placeholder="Contoh: Faiz, Budi, Siti..."
+              placeholder="Contoh: Faiz, Admin, Host..."
               maxLength={18}
               value={hostName}
               onChange={(e) => setHostName(e.target.value)}
               required
             />
+            <p className="text-[10px] font-semibold text-white/65 mt-1">
+              Pembuat room cuma memantau jalannya game (tidak ikut bermain).
+            </p>
           </div>
         </div>
 

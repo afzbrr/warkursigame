@@ -249,8 +249,7 @@ export async function createRoomInFirestore(params: {
   }
 
   const now = Date.now();
-  const hostId = makeId('p');
-  const colorPick = PLAYER_COLORS[0];
+  const hostId = makeId('host');
 
   const roomDoc: RoomDoc = {
     code,
@@ -269,7 +268,7 @@ export async function createRoomInFirestore(params: {
     round: 1,
     isWinnerZone: false,
     chairs: [],
-    playerCount: 1,
+    playerCount: 0,
     musicStartAt: null,
     musicStopAt: null,
     trackOffsetSec: 0,
@@ -278,43 +277,20 @@ export async function createRoomInFirestore(params: {
     roundResultEndsAt: null,
     lastEliminatedIds: [],
     lastEliminatedNames: [],
-    lastEventMessage: 'Room siap! Bagikan link ke teman-teman!',
+    lastEventMessage: 'Room siap! Bagikan link ke peserta!',
     createdAt: now,
     updatedAt: now,
   };
 
-  const hostPlayer: PlayerState = {
-    id: hostId,
-    name: hostName,
-    color: colorPick.body,
-    accentColor: colorPick.accent,
-    isHost: true,
-    isBot: false,
-    connected: true,
-    readyAudio: false,
-    alive: true,
-    chairIndex: null,
-    eliminatedRound: null,
-    winnerRank: null,
-    joinedAt: now,
-    orbitAngleOffset: 0,
-  };
-
   try {
-    const batch = writeBatch(db);
-    batch.set(doc(db, 'rooms', code), roomDoc);
-    batch.set(doc(db, 'rooms', code, 'players', hostId), hostPlayer);
-    batch.set(doc(db, 'rooms', code, 'devices', cleanDeviceId), {
-      playerId: hostId,
-      playerName: hostName,
-      claimedAt: now,
-    });
-    await batch.commit();
+    await setDoc(doc(db, 'rooms', code), roomDoc);
   } catch (err) {
     handleFirestoreError(err, OperationType.CREATE, `rooms/${code}`);
   }
 
-  return { room: toRoomState(roomDoc, [hostPlayer]), playerId: hostId };
+  // Note: room creator is a monitor-only host (NOT added to players/devices, never plays or takes a slot)
+  void cleanDeviceId;
+  return { room: toRoomState(roomDoc, []), playerId: hostId };
 }
 
 // =========================================================================
@@ -517,9 +493,12 @@ export function subscribeRoom(
   let latestPlayers: PlayerState[] = [];
   let hasRoom = false;
   let hasPlayers = false;
+  let emitScheduled = false;
+  let cancelled = false;
 
-  const emit = () => {
-    if (!hasRoom) return;
+  const flushEmit = () => {
+    emitScheduled = false;
+    if (cancelled || !hasRoom) return;
     if (!latestRoomDoc) {
       onRoomUpdate(null);
       return;
@@ -528,12 +507,19 @@ export function subscribeRoom(
     onRoomUpdate(toRoomState(latestRoomDoc, latestPlayers));
   };
 
+  // Coalesce paired room + players snapshots from the same transaction into a single React render
+  const scheduleEmit = () => {
+    if (emitScheduled) return;
+    emitScheduled = true;
+    queueMicrotask(flushEmit);
+  };
+
   const unsubRoom = onSnapshot(
     doc(db, 'rooms', code),
     (snap) => {
       hasRoom = true;
       latestRoomDoc = snap.exists() ? (snap.data() as RoomDoc) : null;
-      emit();
+      scheduleEmit();
     },
     (error) => {
       console.error('subscribeRoom doc error:', error);
@@ -546,7 +532,7 @@ export function subscribeRoom(
     (snap) => {
       hasPlayers = true;
       latestPlayers = snap.docs.map((d) => d.data() as PlayerState);
-      emit();
+      scheduleEmit();
     },
     (error) => {
       console.error('subscribeRoom players error:', error);
@@ -555,6 +541,7 @@ export function subscribeRoom(
   );
 
   return () => {
+    cancelled = true;
     unsubRoom();
     unsubPlayers();
   };
@@ -606,7 +593,7 @@ export async function tapChairTransaction(
   const roomRef = doc(db, 'rooms', code);
   const playerRef = doc(db, 'rooms', code, 'players', playerId);
 
-  const MAX_OUTER_ATTEMPTS = 3;
+  const MAX_OUTER_ATTEMPTS = 4;
   for (let attempt = 0; attempt < MAX_OUTER_ATTEMPTS; attempt++) {
     try {
       return await runTransaction(
@@ -685,9 +672,32 @@ export async function tapChairTransaction(
       console.warn(`tapChairTransaction attempt ${attempt + 1} error [${codeStr}]:`, msgStr);
 
       if (attempt < MAX_OUTER_ATTEMPTS - 1 && isRetryableFirestoreError(err)) {
-        const jitterMs = 45 + Math.floor(Math.random() * 90);
+        const jitterMs = 40 + Math.floor(Math.random() * 85);
         await new Promise((resolve) => setTimeout(resolve, jitterMs));
         continue;
+      }
+
+      // Final verification read: never falsely fail/stand up if the seat actually committed!
+      try {
+        const [roomSnap, playerSnap] = await Promise.all([getDoc(roomRef), getDoc(playerRef)]);
+        if (roomSnap.exists() && playerSnap.exists()) {
+          const roomDoc = roomSnap.data() as RoomDoc;
+          const player = playerSnap.data() as PlayerState;
+          const owned = roomDoc.chairs.find((c) => c.takenByPlayerId === playerId);
+          if (player.chairIndex !== null || owned) {
+            return {
+              status: 'TAKEN',
+              chairIndex: player.chairIndex ?? owned!.index,
+              allTaken: roomDoc.chairs.every((c) => c.takenByPlayerId !== null),
+            };
+          }
+          const targetChair = roomDoc.chairs.find((c) => c.index === chairIndex);
+          if (targetChair && targetChair.takenByPlayerId !== null && targetChair.takenByPlayerId !== playerId) {
+            return { status: 'TAKEN_BY_OTHER', message: 'KEAMBIL!' };
+          }
+        }
+      } catch {
+        // ignore verification read failure
       }
 
       return { status: 'ERROR', message: 'Koneksi sibuk, tap lagi!' };

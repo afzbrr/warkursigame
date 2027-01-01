@@ -94,9 +94,14 @@ export function WarKursi3DRoom({
   const isFinished = room.phase === 'FINISHED';
 
   const selfPlayer = room.players.find((p) => p.id === selfId);
-  const isHost = Boolean(selfPlayer?.isHost);
+  const isHost = room.hostId === selfId || Boolean(selfPlayer?.isHost);
+  const isMonitorHost = isHost && !selfPlayer;
   const connectedPlayers = useMemo(() => room.players.filter((p) => p.connected), [room.players]);
   const alivePlayers = useMemo(() => room.players.filter((p) => p.alive), [room.players]);
+  const emptyChairCount = useMemo(
+    () => room.chairs.filter((c) => c.takenByPlayerId === null).length,
+    [room.chairs]
+  );
   const displayChairCount = isLobby
     ? Math.max(0, room.players.length - 1)
     : Math.max(1, room.chairs.length);
@@ -409,33 +414,51 @@ export function WarKursi3DRoom({
 
     let chairRigs: ChairRig[] = [];
     let chairHitProxies: THREE.Mesh[] = [];
+    let activeChairCount = 0;
     const markerRigs = new Map<string, PlayerMarkerRig>();
 
-    const rebuildChairsIfNeeded = (count: number) => {
-      if (chairRigs.length === count) return;
-      for (const rig of chairRigs) {
-        chairsContainer.remove(rig.group);
-        rig.dispose();
-      }
-      chairRigs = [];
-      chairHitProxies = [];
+    // Cached references updated ONLY when room/players/chairs change (zero GC inside 60fps loop!)
+    let lastPlayersRef: RoomState['players'] | null = null;
+    let lastChairsRef: RoomState['chairs'] | null = null;
+    let lastSelfId = '';
+    let cachedChairsByIndex = new Map<number, RoomState['chairs'][number]>();
+    let cachedSelfPlayer: RoomState['players'][number] | undefined;
+    let cachedSelfRoomChairIdx: number | null = null;
+    let cachedAliveCount = 0;
 
-      const radius = count <= 2 ? 0.92 : count <= 5 ? 1.2 : count <= 9 ? 1.42 : 1.6;
-      for (let i = 0; i < count; i++) {
+    // Pool & reuse chair rigs across rounds instead of disposing/recreating all geometries every round!
+    const rebuildChairsIfNeeded = (count: number) => {
+      if (activeChairCount === count && count <= chairRigs.length) return;
+      for (let i = chairRigs.length; i < count; i++) {
         const rig = buildChair3D(i, shadowTex);
-        const angle =
-          count === 1 ? -Math.PI / 2 : (i / count) * Math.PI * 2 - Math.PI / 2;
-        rig.group.position.set(Math.cos(angle) * radius, 0, Math.sin(angle) * radius);
-        // Chair faces outward toward players orbiting around it
-        rig.group.rotation.y = Math.atan2(Math.cos(angle), Math.sin(angle));
         chairsContainer.add(rig.group);
         chairRigs.push(rig);
-        chairHitProxies.push(rig.hitProxy);
+      }
+
+      activeChairCount = count;
+      chairHitProxies = [];
+      const radius = count <= 2 ? 0.92 : count <= 5 ? 1.2 : count <= 9 ? 1.42 : 1.6;
+      for (let i = 0; i < chairRigs.length; i++) {
+        const rig = chairRigs[i];
+        if (i < count) {
+          rig.group.visible = true;
+          const angle =
+            count === 1 ? -Math.PI / 2 : (i / count) * Math.PI * 2 - Math.PI / 2;
+          rig.group.position.set(Math.cos(angle) * radius, 0, Math.sin(angle) * radius);
+          rig.group.rotation.y = Math.atan2(Math.cos(angle), Math.sin(angle));
+          chairHitProxies.push(rig.hitProxy);
+        } else {
+          rig.group.visible = false;
+          rig.setOwner(null, false);
+        }
       }
     };
 
     const syncMarkerRigs = (players: RoomState['players'], curSelfId: string) => {
-      const otherIds = new Set(players.filter((p) => p.id !== curSelfId).map((p) => p.id));
+      const otherIds = new Set<string>();
+      for (let i = 0; i < players.length; i++) {
+        if (players[i].id !== curSelfId) otherIds.add(players[i].id);
+      }
       for (const [id, rig] of markerRigs.entries()) {
         if (!otherIds.has(id)) {
           markersContainer.remove(rig.group);
@@ -443,14 +466,15 @@ export function WarKursi3DRoom({
           markerRigs.delete(id);
         }
       }
-      players.forEach((p, idx) => {
-        if (p.id === curSelfId) return; // First-person POV: NEVER render self marker/body!
+      for (let i = 0; i < players.length; i++) {
+        const p = players[i];
+        if (p.id === curSelfId) continue; // First-person POV: NEVER render self marker/body!
         if (!markerRigs.has(p.id)) {
-          const rig = buildPlayerMarker3D(p.color, idx * 1.15);
+          const rig = buildPlayerMarker3D(p.color, i * 1.15);
           markersContainer.add(rig.group);
           markerRigs.set(p.id, rig);
         }
-      });
+      }
     };
 
     // Instant raycaster + 2D screen-space fallback for effortless chair tapping
@@ -464,21 +488,27 @@ export function WarKursi3DRoom({
       ) {
         return;
       }
-      if (chairRigs.length === 0) return;
+      if (activeChairCount === 0) return;
 
       const findChairByIndex = (idx: number) => curRoom.chairs.find((c) => c.index === idx);
       const selfP = curRoom.players.find((p) => p.id === selfIdRef.current);
+
+      // Monitor-only host never interacts with chairs
+      if (curRoom.hostId === selfIdRef.current && !selfP) {
+        return;
+      }
+
       const ownedChairIdx =
         selfP?.chairIndex !== null && selfP?.chairIndex !== undefined
           ? selfP.chairIndex
           : (curRoom.chairs.find((c) => c.takenByPlayerId === selfIdRef.current)?.index ?? null);
 
-      // If player is already seated (or waiting for seat commit), ignore extra taps so they never un-sit or see false KEAMBIL!
-      if (
-        curRoom.phase === 'GRAB_CHAIRS' &&
-        (!selfP?.alive || ownedChairIdx !== null || optimisticChairRef.current !== null)
-      ) {
-        return;
+      // Repeated taps (2x, 3x, etc.) while seated or confirming keep player firmly seated — never un-sit or alert!
+      if (curRoom.phase === 'GRAB_CHAIRS') {
+        event.preventDefault();
+        if (!selfP?.alive || ownedChairIdx !== null || optimisticChairRef.current !== null) {
+          return;
+        }
       }
 
       const rect = renderer.domElement.getBoundingClientRect();
@@ -518,7 +548,7 @@ export function WarKursi3DRoom({
         let bestAnyDistSq = 78 * 78;
         let bestEmptyIdx: number | null = null;
         let bestAnyIdx: number | null = null;
-        for (let i = 0; i < chairRigs.length; i++) {
+        for (let i = 0; i < activeChairCount; i++) {
           _projVec.copy(chairRigs[i].group.position);
           _projVec.y += 0.72;
           _projVec.project(camera);
@@ -620,15 +650,41 @@ export function WarKursi3DRoom({
       const curFinished = curRoom.phase === 'FINISHED';
 
       const curPlayers = curRoom.players;
-      let curAliveCount = 0;
-      for (let i = 0; i < curPlayers.length; i++) {
-        if (curPlayers[i].alive) curAliveCount++;
+      const curChairs = curRoom.chairs;
+
+      // Refresh cached lookup maps ONLY when players/chairs/selfId references actually change
+      if (curPlayers !== lastPlayersRef || curSelfId !== lastSelfId) {
+        lastPlayersRef = curPlayers;
+        cachedAliveCount = 0;
+        cachedSelfPlayer = undefined;
+        for (let i = 0; i < curPlayers.length; i++) {
+          const p = curPlayers[i];
+          if (p.alive) cachedAliveCount++;
+          if (p.id === curSelfId) cachedSelfPlayer = p;
+        }
+        syncMarkerRigs(curPlayers, curSelfId);
       }
+      if (curChairs !== lastChairsRef || curSelfId !== lastSelfId) {
+        lastChairsRef = curChairs;
+        cachedChairsByIndex = new Map();
+        cachedSelfRoomChairIdx = null;
+        for (let i = 0; i < curChairs.length; i++) {
+          const ch = curChairs[i];
+          cachedChairsByIndex.set(ch.index, ch);
+          if (ch.takenByPlayerId === curSelfId) cachedSelfRoomChairIdx = ch.index;
+        }
+      }
+      lastSelfId = curSelfId;
+
+      const curAliveCount = cachedAliveCount;
+      const selfPlayerObj = cachedSelfPlayer;
+      const selfRoomChairIdx = cachedSelfRoomChairIdx;
+      const isCurMonitorHost = curRoom.hostId === curSelfId && !selfPlayerObj;
 
       // Sync chairs (keep them in dimly lit background during FINISHED for continuity)
       const targetChairCount = curLobby
         ? Math.max(0, curPlayers.length - 1)
-        : Math.max(1, curRoom.chairs.length);
+        : Math.max(1, curChairs.length);
       rebuildChairsIfNeeded(targetChairCount);
 
       // Update back-wall scoreboard
@@ -662,15 +718,15 @@ export function WarKursi3DRoom({
       hemiLight.intensity = THREE.MathUtils.damp(hemiLight.intensity, targetHemi, 3.5, dt);
       keyLight.intensity = THREE.MathUtils.damp(keyLight.intensity, targetKey, 3.5, dt);
 
-      beamCones.forEach((cone, idx) => {
+      for (let idx = 0; idx < beamCones.length; idx++) {
+        const cone = beamCones[idx];
         const mat = cone.material as THREE.MeshBasicMaterial;
         const swaySpeed = curMusic ? 2.4 : curFinished ? 1.1 : 0.75;
         cone.rotation.z = Math.sin(elapsed * swaySpeed + idx * 1.9) * (curGrab ? 0.14 : 0.36);
         cone.rotation.x = Math.cos(elapsed * (swaySpeed * 0.7) + idx) * 0.12;
         mat.opacity = curGrab ? 0.16 : curFinished ? 0.15 : curMusic ? 0.12 : isSoftwareGl ? 0.06 : 0.09;
-        if (curGrab) mat.color.setHex(0xffd600);
-        else mat.color.setHex(beamColors[idx]);
-      });
+        mat.color.setHex(curGrab ? 0xffd600 : beamColors[idx]);
+      }
 
       centerSpot.color.setHex(curFinished || curGrab ? 0xffd600 : curMusic ? 0xffffff : 0xffe680);
       centerSpot.intensity = curFinished
@@ -702,20 +758,16 @@ export function WarKursi3DRoom({
         confettiInst.instanceMatrix.needsUpdate = true;
       }
 
-      // Update chair colors (red empty, pulsing yellow during grab, blue taken with owner name sticker on backrest!)
-      const selfPlayerObj = curRoom.players.find((p) => p.id === curSelfId);
-      let selfRoomChairIdx: number | null = null;
-      chairRigs.forEach((cRig, idx) => {
-        const chairData = curRoom.chairs.find((c) => c.index === idx);
-        if (chairData?.takenByPlayerId === curSelfId) {
-          selfRoomChairIdx = idx;
-        }
+      // Update visible pooled chair colors (O(1) map lookup, zero allocation!)
+      for (let idx = 0; idx < activeChairCount; idx++) {
+        const cRig = chairRigs[idx];
+        const chairData = cachedChairsByIndex.get(idx);
         const isOptMine =
           curGrab &&
           chairData &&
           chairData.takenByPlayerId === null &&
           curOptChair === idx &&
-          selfPlayerObj?.alive;
+          Boolean(selfPlayerObj?.alive);
 
         const takenById = chairData?.takenByPlayerId ?? (isOptMine ? curSelfId : null);
         const isTaken = !curLobby && !curFinished && takenById !== null;
@@ -738,15 +790,13 @@ export function WarKursi3DRoom({
           cRig.setOwner(null, false);
           cRig.group.scale.setScalar(THREE.MathUtils.damp(cRig.group.scale.x, 1.0, 10, dt));
         }
-      });
+      }
 
       // Advance camera & markers orbit angle ONLY while music is playing (abrupt freeze on GRAB_CHAIRS!)
       if (curMusic) {
         orbitAngle += dt * 1.15;
       }
 
-      // Sync character-less player markers (OTHER players only: floating yellow sticker + floor light ring)
-      syncMarkerRigs(curPlayers, curSelfId);
       const chairRingRadius =
         targetChairCount <= 2 ? 0.92 : targetChairCount <= 5 ? 1.2 : targetChairCount <= 9 ? 1.42 : 1.6;
       const markerOrbitR = targetChairCount === 0 ? 1.3 : Math.min(2.65, chairRingRadius + 1.05);
@@ -760,13 +810,11 @@ export function WarKursi3DRoom({
         const rig = markerRigs.get(p.id);
         if (!rig) continue;
 
-        // Hide floating markers during FINISHED winner list overlay
         if (curFinished) {
           rig.group.visible = false;
           continue;
         }
 
-        // If this player already sits on a chair, hide floor marker (their name is stuck on the chair backrest!)
         const sittingOnChair = !curLobby && p.alive && p.chairIndex !== null;
         if (sittingOnChair) {
           rig.group.visible = false;
@@ -784,7 +832,6 @@ export function WarKursi3DRoom({
         }
 
         if (!curLobby && !p.alive) {
-          // Eliminated player ring sits faintly near outer studio edge
           const ang = (i / Math.max(1, curPlayers.length)) * Math.PI * 2;
           rig.group.position.x = THREE.MathUtils.damp(rig.group.position.x, Math.cos(ang) * 3.85, 6, dt);
           rig.group.position.z = THREE.MathUtils.damp(rig.group.position.z, Math.sin(ang) * 3.85, 6, dt);
@@ -801,7 +848,6 @@ export function WarKursi3DRoom({
           rig.group.position.z = THREE.MathUtils.damp(rig.group.position.z, targetZ, curMusic ? 12 : 8, dt);
           rig.group.position.y = 0;
 
-          // Subtle living pulse on floor ring & gentle float on yellow name sticker
           const pulse = 1.0 + Math.sin(elapsed * (curMusic ? 7.5 : 3.2) + rig.phaseOffset) * 0.1;
           rig.ringMesh.scale.setScalar(pulse);
           rig.labelSprite.position.y =
@@ -810,7 +856,7 @@ export function WarKursi3DRoom({
       }
 
       // =========================================================================
-      // FIRST-PERSON POV CAMERA CHOREOGRAPHY
+      // FIRST-PERSON POV / HOST MONITOR CAMERA CHOREOGRAPHY
       // =========================================================================
       const selfChairIdx =
         !curLobby && !curFinished && selfPlayerObj?.alive
@@ -827,22 +873,25 @@ export function WarKursi3DRoom({
       let lookLambda = 5.0;
 
       if (curFinished) {
-        // Gentle slow pan behind the darkened, blurred winner overlay
         const pan = elapsed * 0.25;
         _camTargetPos.set(Math.sin(pan) * 2.2, 3.4, Math.cos(pan) * 6.5);
         _camLookTarget.set(0, 1.0, 0);
         posLambda = 2.4;
       } else if (curLobby) {
-        // Standing POV overlooking chairs & other players' glowing markers
         _camTargetPos.set(Math.sin(elapsed * 0.3) * 0.55, 3.15, targetChairCount === 0 ? 6.45 : 6.25);
         _camLookTarget.set(0, 1.05, -1.4);
+      } else if (isCurMonitorHost) {
+        // Elevated wide broadcast overview so room creator can monitor all players & chairs
+        const pan = elapsed * 0.16;
+        _camTargetPos.set(Math.sin(pan) * 2.6, 4.45, Math.cos(pan) * 6.65);
+        _camLookTarget.set(0, 0.55, 0);
+        posLambda = 2.8;
+        lookLambda = 3.6;
       } else if (selfPlayerObj && !selfPlayerObj.alive) {
-        // Eliminated: camera pulls back to room edge watching remaining players
         _camTargetPos.set(Math.sin(elapsed * 0.18) * 1.4, 3.15, 6.35);
         _camLookTarget.set(0, 0.85, 0);
         posLambda = 3.0;
-      } else if (selfChairIdx !== null && chairRigs[selfChairIdx]) {
-        // Seated! Swoop quickly to chosen chair & drop down to sitting eye level looking outward
+      } else if (selfChairIdx !== null && chairRigs[selfChairIdx]?.group.visible) {
         const ch = chairRigs[selfChairIdx].group;
         const outX = Math.sin(ch.rotation.y);
         const outZ = Math.cos(ch.rotation.y);
@@ -851,14 +900,12 @@ export function WarKursi3DRoom({
         posLambda = 9.5;
         lookLambda = 9.0;
       } else if (curGrab) {
-        // Music stopped! Stop orbiting suddenly and frame ALL glowing yellow chairs clearly inside viewport
         const r = Math.min(6.55, chairRingRadius + 4.95);
         _camTargetPos.set(Math.cos(orbitAngle) * r, 3.65, Math.sin(orbitAngle) * r);
         _camLookTarget.set(0, 0.55, 0);
         posLambda = 14.0;
         lookLambda = 12.0;
       } else {
-        // Music playing: first-person camera smoothly orbits at a comfortable distance from the chairs
         const r = Math.min(6.75, chairRingRadius + 5.2);
         const bob = curMusic ? Math.abs(Math.sin(elapsed * 6.0)) * 0.1 : 0;
         _camTargetPos.set(Math.cos(orbitAngle) * r, 3.25 + bob, Math.sin(orbitAngle) * r);
@@ -1158,10 +1205,10 @@ export function WarKursi3DRoom({
               <button
                 type="button"
                 onClick={onReadyAudio}
-                className="pointer-events-auto btn-chunky btn-chunky-yellow w-full max-w-[340px] min-h-[52px] text-[15px] leading-tight px-3 rotate-[0.5deg]"
+                className="pointer-events-auto btn-chunky btn-chunky-yellow w-full max-w-[340px] min-h-[52px] text-[14px] leading-tight px-3 rotate-[0.5deg]"
               >
                 <Volume2 size={19} strokeWidth={3} />
-                <span>SIAP, NYALAKAN SUARA</span>
+                <span>{isMonitorHost ? 'NYALAKAN SUARA PEMANTAU' : 'SIAP, NYALAKAN SUARA'}</span>
               </button>
             ) : (
               <button
@@ -1170,7 +1217,9 @@ export function WarKursi3DRoom({
                 className="pointer-events-auto btn-chunky btn-chunky-green w-full max-w-[340px] min-h-[46px] text-[12px] px-3 opacity-100 disabled:opacity-100 disabled:filter-none"
               >
                 <Check size={17} strokeWidth={3.5} />
-                <span>SUDAH SIAP, NUNGGU PEMAIN LAIN</span>
+                <span>
+                  {isMonitorHost ? 'MODE PEMANTAU · SUARA AKTIF' : 'SUDAH SIAP, NUNGGU PEMAIN LAIN'}
+                </span>
               </button>
             )}
 
@@ -1374,7 +1423,7 @@ export function WarKursi3DRoom({
 
           {/* Bottom Quick-Tap Chair Buttons + Floating Status */}
           <div className="pointer-events-none absolute bottom-3 inset-x-3 z-30 flex flex-col items-center gap-2">
-            {isGrabPhase && !isEliminatedSelf && !isSafeSelf && room.chairs.length > 0 && (
+            {isGrabPhase && !isMonitorHost && !isEliminatedSelf && !isSafeSelf && room.chairs.length > 0 && (
               <div className="pointer-events-auto flex flex-wrap justify-center gap-1.5 max-w-[360px]">
                 {room.chairs.map((chair) => {
                   const takenByOther =
@@ -1387,6 +1436,7 @@ export function WarKursi3DRoom({
                       type="button"
                       onPointerDown={(e) => {
                         e.stopPropagation();
+                        e.preventDefault();
                         if (isSafeSelf || optimisticChairRef.current !== null) return;
                         if (takenByOther) {
                           triggerKeambilToast('KEAMBIL!');
@@ -1411,7 +1461,18 @@ export function WarKursi3DRoom({
               </div>
             )}
 
-            {isEliminatedSelf ? (
+            {isMonitorHost ? (
+              <div className="sticker-tag bg-[#0C2359] text-[#FFD600] px-4 py-1.5 rounded-xl text-[12px]">
+                <Eye size={14} strokeWidth={3} />
+                <span>
+                  {isGrabPhase
+                    ? `PEMANTAU · ${alivePlayers.length} pemain · ${emptyChairCount} kursi kosong`
+                    : isMusicPlaying
+                      ? `PEMANTAU · Musik jalan (${alivePlayers.length} pemain)`
+                      : `PEMANTAU · ${room.lastEventMessage || 'Memantau permainan!'}`}
+                </span>
+              </div>
+            ) : isEliminatedSelf ? (
               <div className="sticker-tag bg-[#4B5565] text-white px-4 py-1.5 rounded-xl text-[13px] -rotate-1">
                 <Eye size={14} strokeWidth={3} />
                 <span>GUGUR · Nonton sampai juara!</span>
