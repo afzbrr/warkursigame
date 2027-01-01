@@ -57,6 +57,7 @@ export default function App() {
   const unsubRoomRef = useRef<(() => void) | null>(null);
   const stopAudioTimerRef = useRef<number | null>(null);
   const phaseTimerRef = useRef<number | null>(null);
+  const transitionInFlightRef = useRef<string>('');
   const lobbyAutoStartAttemptedRef = useRef<string>('');
   const prevPhaseRef = useRef<RoomPhase | null>(null);
   const prevTakenChairIdsRef = useRef<Map<number, string | null>>(new Map());
@@ -88,6 +89,7 @@ export default function App() {
       clearTimeout(phaseTimerRef.current);
       phaseTimerRef.current = null;
     }
+    transitionInFlightRef.current = '';
     lobbyAutoStartAttemptedRef.current = '';
     prevTakenChairIdsRef.current = new Map();
     gameAudio.pause();
@@ -239,8 +241,18 @@ export default function App() {
 
     const code = room.code;
     const now = Date.now();
+    const runTransitionOnce = (key: string, fn: () => Promise<unknown>) => {
+      if (transitionInFlightRef.current === key) return;
+      transitionInFlightRef.current = key;
+      fn().catch(() => {
+        if (transitionInFlightRef.current === key) {
+          transitionInFlightRef.current = '';
+        }
+      });
+    };
 
     if (room.phase === 'LOBBY' || room.phase === 'WAITING_READY') {
+      transitionInFlightRef.current = '';
       const minPlayers = getMinPlayersToStart(room.winnerCount);
       const connected = room.players.filter((p) => p.connected);
       const allReady = connected.every((p) => p.readyAudio);
@@ -258,41 +270,45 @@ export default function App() {
 
     if (room.phase === 'ROUND_INTRO') {
       const delay = room.roundIntroEndsAt ? Math.max(150, room.roundIntroEndsAt - now) : 1200;
+      const key = `${code}-r${room.round}-intro`;
       phaseTimerRef.current = window.setTimeout(() => {
-        hostStartMusicPhase(code).catch(() => {});
+        runTransitionOnce(key, () => hostStartMusicPhase(code));
       }, delay);
       return;
     }
 
     if (room.phase === 'PLAYING_MUSIC') {
       const delay = room.musicStopAt ? Math.max(100, room.musicStopAt - now) : 4500;
+      const key = `${code}-r${room.round}-music`;
       phaseTimerRef.current = window.setTimeout(() => {
-        hostStopMusicAndStartGrab(code).catch(() => {});
+        runTransitionOnce(key, () => hostStopMusicAndStartGrab(code));
       }, delay);
       return;
     }
 
     if (room.phase === 'GRAB_CHAIRS') {
+      const key = `${code}-r${room.round}-grab`;
       const allTaken =
         room.chairs.length > 0 && room.chairs.every((c) => c.takenByPlayerId !== null);
       if (allTaken) {
         phaseTimerRef.current = window.setTimeout(() => {
-          hostResolveRound(code).catch(() => {});
+          runTransitionOnce(key, () => hostResolveRound(code));
         }, 80);
         return;
       }
 
       const deadlineDelay = room.grabDeadlineAt ? Math.max(150, room.grabDeadlineAt - now) : 5500;
       phaseTimerRef.current = window.setTimeout(() => {
-        hostResolveRound(code).catch(() => {});
+        runTransitionOnce(key, () => hostResolveRound(code));
       }, deadlineDelay);
       return;
     }
 
     if (room.phase === 'ROUND_RESULT') {
       const delay = room.roundResultEndsAt ? Math.max(200, room.roundResultEndsAt - now) : 2400;
+      const key = `${code}-r${room.round}-result`;
       phaseTimerRef.current = window.setTimeout(() => {
-        hostAdvanceOrFinish(code).catch(() => {});
+        runTransitionOnce(key, () => hostAdvanceOrFinish(code));
       }, delay);
       return;
     }

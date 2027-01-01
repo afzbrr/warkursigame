@@ -102,7 +102,26 @@ export function WarKursi3DRoom({
     : Math.max(1, room.chairs.length);
 
   const shareUrl = `${PUBLIC_APP_URL}/${room.code}`;
-  const shareText = `Ayo rebutan kursi di WAR KURSI GAME! Masuk ruangan:\n${shareUrl}`;
+  const prizeSummary =
+    room.prizes.length <= 1
+      ? room.prizes[0] || 'Hadiah Juara 1'
+      : room.prizes
+          .map((p, i) => `Juara ${i + 1}: ${p || `Hadiah Juara ${i + 1}`}`)
+          .join(', ');
+  const shareText = [
+    'Ayo ikut WAR KURSI GAME!',
+    `Room: ${room.roomName || room.hostName} (Maks. ${room.maxPlayers} peserta)`,
+    `Waktu daftar: ${room.regDurationMin} menit`,
+    `Hadiah: ${prizeSummary}`,
+    '',
+    'Klik link ini untuk langsung masuk:',
+    shareUrl,
+    '',
+    'Cara masuk:',
+    '1. Klik link di atas (langsung masuk room, tanpa kode)',
+    '2. Ketik nama kamu lalu klik "MASUK RUANGAN!"',
+    '(1 perangkat hanya bisa daftar 1 nama)',
+  ].join('\n');
   const waHref = `https://wa.me/?text=${encodeURIComponent(shareText)}`;
 
   const effectiveSelfChair =
@@ -125,10 +144,10 @@ export function WarKursi3DRoom({
 
   const handleCopyLink = async () => {
     try {
-      await navigator.clipboard.writeText(shareUrl);
+      await navigator.clipboard.writeText(shareText);
     } catch {
       const ta = document.createElement('textarea');
-      ta.value = shareUrl;
+      ta.value = shareText;
       document.body.appendChild(ta);
       ta.select();
       document.execCommand('copy');
@@ -570,9 +589,15 @@ export function WarKursi3DRoom({
       const curGrab = curRoom.phase === 'GRAB_CHAIRS';
       const curFinished = curRoom.phase === 'FINISHED';
 
-      // Sync chairs (hide chairs cleanly? Keep them in dimly lit background during FINISHED for continuity!)
+      const curPlayers = curRoom.players;
+      let curAliveCount = 0;
+      for (let i = 0; i < curPlayers.length; i++) {
+        if (curPlayers[i].alive) curAliveCount++;
+      }
+
+      // Sync chairs (keep them in dimly lit background during FINISHED for continuity)
       const targetChairCount = curLobby
-        ? Math.max(0, curRoom.players.length - 1)
+        ? Math.max(0, curPlayers.length - 1)
         : Math.max(1, curRoom.chairs.length);
       rebuildChairsIfNeeded(targetChairCount);
 
@@ -594,7 +619,7 @@ export function WarKursi3DRoom({
         scoreboard.update('ZONA JUARA', `FINAL ${curRoom.round}`, '#FFD600', '#0A2566');
       } else {
         scoreboard.update(
-          `SISA ${curRoom.players.filter((p) => p.alive).length} PEMAIN`,
+          `SISA ${curAliveCount} PEMAIN`,
           `RONDE ${curRoom.round}`,
           '#19A0FF',
           '#071B4A'
@@ -687,29 +712,31 @@ export function WarKursi3DRoom({
       }
 
       // Sync character-less player markers (OTHER players only: floating yellow sticker + floor light ring)
-      syncMarkerRigs(curRoom.players, curSelfId);
-      const playersList = curRoom.players;
-      const aliveList = playersList.filter((p) => p.alive);
+      syncMarkerRigs(curPlayers, curSelfId);
       const chairRingRadius =
         targetChairCount <= 2 ? 0.92 : targetChairCount <= 5 ? 1.2 : targetChairCount <= 9 ? 1.42 : 1.6;
       const markerOrbitR = targetChairCount === 0 ? 1.3 : Math.min(2.65, chairRingRadius + 1.05);
+      const activeCount = curLobby ? Math.max(1, curPlayers.length) : Math.max(1, curAliveCount);
+      let aliveCursor = 0;
 
-      playersList.forEach((p) => {
-        if (p.id === curSelfId) return;
+      for (let i = 0; i < curPlayers.length; i++) {
+        const p = curPlayers[i];
+        const myAliveIdx = p.alive ? aliveCursor++ : 0;
+        if (p.id === curSelfId) continue;
         const rig = markerRigs.get(p.id);
-        if (!rig) return;
+        if (!rig) continue;
 
         // Hide floating markers during FINISHED winner list overlay
         if (curFinished) {
           rig.group.visible = false;
-          return;
+          continue;
         }
 
         // If this player already sits on a chair, hide floor marker (their name is stuck on the chair backrest!)
         const sittingOnChair = !curLobby && p.alive && p.chairIndex !== null;
         if (sittingOnChair) {
           rig.group.visible = false;
-          return;
+          continue;
         }
 
         rig.group.visible = true;
@@ -722,22 +749,17 @@ export function WarKursi3DRoom({
           rig.setOpacity(p.alive ? 1.0 : 0.45);
         }
 
-        const count = curLobby ? Math.max(1, playersList.length) : Math.max(1, aliveList.length);
-        const idx = curLobby
-          ? playersList.findIndex((pl) => pl.id === p.id)
-          : aliveList.findIndex((al) => al.id === p.id);
-
         if (!curLobby && !p.alive) {
           // Eliminated player ring sits faintly near outer studio edge
-          const eIdx = Math.max(0, playersList.indexOf(p));
-          const ang = (eIdx / Math.max(1, playersList.length)) * Math.PI * 2;
+          const ang = (i / Math.max(1, curPlayers.length)) * Math.PI * 2;
           rig.group.position.x = THREE.MathUtils.damp(rig.group.position.x, Math.cos(ang) * 3.85, 6, dt);
           rig.group.position.z = THREE.MathUtils.damp(rig.group.position.z, Math.sin(ang) * 3.85, 6, dt);
           rig.group.position.y = -0.24;
         } else {
+          const slotIdx = curLobby ? i : myAliveIdx;
           const ang =
             Math.PI / 2 +
-            (Math.max(0, idx) / count) * Math.PI * 2 +
+            (slotIdx / activeCount) * Math.PI * 2 +
             (curLobby ? 0 : orbitAngle);
           const targetX = Math.cos(ang) * markerOrbitR;
           const targetZ = Math.sin(ang) * markerOrbitR;
@@ -751,7 +773,7 @@ export function WarKursi3DRoom({
           rig.labelSprite.position.y =
             1.32 + Math.sin(elapsed * (curMusic ? 6.5 : 2.6) + rig.phaseOffset) * 0.08;
         }
-      });
+      }
 
       // =========================================================================
       // FIRST-PERSON POV CAMERA CHOREOGRAPHY
@@ -816,6 +838,7 @@ export function WarKursi3DRoom({
       _camLookCurrent.z = THREE.MathUtils.damp(_camLookCurrent.z, _camLookTarget.z, lookLambda, dt);
       camera.lookAt(_camLookCurrent);
 
+      if (disposed || document.hidden) return;
       renderer.render(scene, camera);
 
       if (isSoftwareGl) {
@@ -825,6 +848,31 @@ export function WarKursi3DRoom({
       }
     }
 
+    const handleVisibilityChange = () => {
+      if (disposed) return;
+      if (document.hidden) {
+        cancelAnimationFrame(frameId);
+        clearTimeout(frameId);
+      } else {
+        lastTime = performance.now() * 0.001;
+        tick();
+      }
+    };
+    const handleContextLost = (e: Event) => {
+      e.preventDefault();
+      cancelAnimationFrame(frameId);
+      clearTimeout(frameId);
+    };
+    const handleContextRestored = () => {
+      if (!disposed && !document.hidden) {
+        lastTime = performance.now() * 0.001;
+        tick();
+      }
+    };
+    document.addEventListener('visibilitychange', handleVisibilityChange);
+    renderer.domElement.addEventListener('webglcontextlost', handleContextLost, false);
+    renderer.domElement.addEventListener('webglcontextrestored', handleContextRestored, false);
+
     tick();
 
     return () => {
@@ -832,7 +880,10 @@ export function WarKursi3DRoom({
       cancelAnimationFrame(frameId);
       clearTimeout(frameId);
       resizeObserver.disconnect();
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
       renderer.domElement.removeEventListener('pointerdown', handlePointerDown);
+      renderer.domElement.removeEventListener('webglcontextlost', handleContextLost);
+      renderer.domElement.removeEventListener('webglcontextrestored', handleContextRestored);
 
       for (const rig of markerRigs.values()) rig.dispose();
       markerRigs.clear();

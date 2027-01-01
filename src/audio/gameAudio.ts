@@ -12,6 +12,7 @@ class GameAudioEngine {
   private isMusicPlaying = false;
   private previewStopTimer: number | null = null;
   private stallTimer: number | null = null;
+  private pendingMetaHandler: (() => void) | null = null;
 
   private ensureAudioEl(): HTMLAudioElement {
     if (!this.audioEl) {
@@ -253,13 +254,15 @@ class GameAudioEngine {
       }, 1500);
     };
 
+    this.clearPendingMeta();
     if (el.readyState >= 1) {
       startPlayback();
     } else {
       const onMeta = () => {
-        el.removeEventListener('loadedmetadata', onMeta);
+        this.clearPendingMeta();
         startPlayback();
       };
+      this.pendingMetaHandler = onMeta;
       el.addEventListener('loadedmetadata', onMeta);
       // Try starting immediately as well to preserve mobile playback eligibility
       el.play().catch(() => {});
@@ -272,8 +275,16 @@ class GameAudioEngine {
     }
   }
 
+  private clearPendingMeta(): void {
+    if (this.pendingMetaHandler && this.audioEl) {
+      this.audioEl.removeEventListener('loadedmetadata', this.pendingMetaHandler);
+      this.pendingMetaHandler = null;
+    }
+  }
+
   public pause(): void {
     this.isMusicPlaying = false;
+    this.clearPendingMeta();
     this.clearStallTimer();
     if (this.previewStopTimer !== null) {
       clearTimeout(this.previewStopTimer);

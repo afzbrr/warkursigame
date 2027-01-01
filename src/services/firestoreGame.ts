@@ -3,6 +3,7 @@ import {
   doc,
   getDoc,
   getDocs,
+  increment,
   limit,
   onSnapshot,
   orderBy,
@@ -486,7 +487,7 @@ export async function joinRoomInFirestore(params: {
       claimedAt: now,
     });
     batch.update(roomRef, {
-      playerCount: existingPlayers.length + 1,
+      playerCount: increment(1),
       lastEventMessage: `${finalName} baru masuk ruangan!`,
       updatedAt: now,
     });
@@ -777,7 +778,9 @@ export async function hostResolveRound(code: string): Promise<void> {
   const takenIds = new Set(
     roomDoc.chairs.map((c) => c.takenByPlayerId).filter((id): id is string => Boolean(id))
   );
-  const withoutChair = aliveBefore.filter((p) => !takenIds.has(p.id) && p.chairIndex === null);
+  const withoutChair = aliveBefore
+    .filter((p) => !takenIds.has(p.id) && p.chairIndex === null)
+    .sort((a, b) => a.joinedAt - b.joinedAt);
 
   const eliminatedIds: string[] = [];
   const eliminatedNames: string[] = [];

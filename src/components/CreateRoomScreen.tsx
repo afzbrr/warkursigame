@@ -264,6 +264,12 @@ export function CreateRoomScreen({
       setFormError('Pilih atau isi jumlah pemenang dulu ya!');
       return;
     }
+    if (maxPlayers <= winnerCount) {
+      setFormError(
+        `Jumlah peserta harus lebih banyak dari jumlah pemenang (minimal ${winnerCount + 1} peserta untuk ${winnerCount} pemenang)!`
+      );
+      return;
+    }
     if (!selectedTrack) {
       setFormError('Pilih 1 lagu dulu dari hasil pencarian!');
       return;
