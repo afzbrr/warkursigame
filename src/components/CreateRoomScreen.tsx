@@ -13,7 +13,7 @@ import {
 import type { MusicTrack, RoomState } from '../shared/types.ts';
 import { gameAudio } from '../audio/gameAudio.ts';
 import { getOrCreateDeviceId } from '../utils/deviceId.ts';
-import { apiUrl, safeJson } from '../utils/api.ts';
+import { createRoomInFirestore } from '../services/firestoreGame.ts';
 import { VinylMusicWidget, formatDurationMs } from './GameAssets.tsx';
 
 export function CreateRoomScreen({
@@ -118,7 +118,7 @@ export function CreateRoomScreen({
 
         // 1. Try server/Vercel proxy first
         try {
-          const res = await fetch(apiUrl(`/api/music/search?q=${encodeURIComponent(trimmed)}`), {
+          const res = await fetch(`/api/music/search?q=${encodeURIComponent(trimmed)}`, {
             signal: controller.signal,
           });
           const contentType = res.headers.get('content-type') || '';
@@ -274,33 +274,29 @@ export function CreateRoomScreen({
 
     setSubmitting(true);
     try {
-      const res = await fetch(apiUrl('/api/rooms'), {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          roomName: roomName.trim(),
-          hostName: hostName.trim(),
-          deviceId: getOrCreateDeviceId(),
-          maxPlayers,
-          winnerCount,
-          prizes: Array.from(
-            { length: winnerCount },
-            (_, i) => (prizes[i] || '').trim() || `Hadiah Juara ${i + 1}`
-          ),
-          regDurationMin,
-          track: selectedTrack,
-        }),
+      const { room, playerId } = await createRoomInFirestore({
+        roomName: roomName.trim(),
+        hostName: hostName.trim(),
+        deviceId: getOrCreateDeviceId(),
+        maxPlayers,
+        winnerCount,
+        prizes: Array.from(
+          { length: winnerCount },
+          (_, i) => (prizes[i] || '').trim() || `Hadiah Juara ${i + 1}`
+        ),
+        regDurationMin,
+        track: selectedTrack,
       });
-      const data = await safeJson<{ error?: string; room?: RoomState; playerId?: string }>(
-        res,
-        'Gagal membuat room. Coba lagi ya!'
-      );
-      if (!res.ok || !data.room || !data.playerId) {
-        throw new Error(data.error || 'Gagal membuat room.');
-      }
-      onRoomCreated(data.room, data.playerId);
+      onRoomCreated(room, playerId);
     } catch (err) {
-      setFormError((err as Error).message);
+      const rawMsg = (err as Error).message || '';
+      if (rawMsg.startsWith('{') && rawMsg.includes('permission-denied')) {
+        setFormError('Izin database ditolak. Coba muat ulang halaman ya!');
+      } else if (rawMsg.startsWith('{')) {
+        setFormError('Gagal menyimpan room ke database. Coba lagi ya!');
+      } else {
+        setFormError(rawMsg || 'Gagal membuat room. Coba lagi ya!');
+      }
     } finally {
       setSubmitting(false);
     }

@@ -1,0 +1,241 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // ---- Helper Primitives ----
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+    function incoming() {
+      return request.resource.data;
+    }
+    function existing() {
+      return resource.data;
+    }
+    function isOwner() {
+      return request.auth != null
+        && request.auth.token.email_verified == true
+        && request.auth.token.email == 'aldyfaizafzbr18@gmail.com';
+    }
+    function isValidOptionalNumber(val) {
+      return val == null || (val is number && val >= 0 && val <= 9999999999999);
+    }
+    function isValidOptionalString(val, maxLen) {
+      return val == null || (val is string && val.size() <= maxLen);
+    }
+    function isValidPhase(phase) {
+      return phase in ['LOBBY', 'WAITING_READY', 'ROUND_INTRO', 'PLAYING_MUSIC', 'GRAB_CHAIRS', 'ROUND_RESULT', 'FINISHED'];
+    }
+    function isValidTrack(t) {
+      return t is map
+        && t.keys().hasAll(['trackId', 'trackName', 'artistName', 'artworkUrl', 'previewUrl', 'durationMs', 'previewDurationSec'])
+        && t.keys().hasOnly(['trackId', 'trackName', 'artistName', 'artworkUrl', 'previewUrl', 'durationMs', 'previewDurationSec'])
+        && t.trackId is string && t.trackId.size() >= 1 && t.trackId.size() <= 80
+        && t.trackName is string && t.trackName.size() >= 1 && t.trackName.size() <= 140
+        && t.artistName is string && t.artistName.size() >= 1 && t.artistName.size() <= 140
+        && t.artworkUrl is string && t.artworkUrl.size() <= 500
+        && t.previewUrl is string && t.previewUrl.size() <= 500
+        && t.durationMs is number && t.durationMs >= 0 && t.durationMs <= 3600000
+        && t.previewDurationSec is number && t.previewDurationSec >= 5 && t.previewDurationSec <= 120;
+    }
+
+    function isValidRoom(data) {
+      return data.keys().hasAll([
+          'code', 'roomName', 'hostId', 'hostName',
+          'maxPlayers', 'winnerCount', 'effectiveWinnerCount',
+          'prizes', 'regDurationMin', 'regEndsAt', 'registrationClosed',
+          'track', 'phase', 'round', 'isWinnerZone', 'chairs', 'playerCount',
+          'musicStartAt', 'musicStopAt', 'trackOffsetSec',
+          'grabDeadlineAt', 'roundIntroEndsAt', 'roundResultEndsAt',
+          'lastEliminatedIds', 'lastEliminatedNames', 'lastEventMessage',
+          'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'code', 'roomName', 'hostId', 'hostName',
+          'maxPlayers', 'winnerCount', 'effectiveWinnerCount',
+          'prizes', 'regDurationMin', 'regEndsAt', 'registrationClosed',
+          'track', 'phase', 'round', 'isWinnerZone', 'chairs', 'playerCount',
+          'musicStartAt', 'musicStopAt', 'trackOffsetSec',
+          'grabDeadlineAt', 'roundIntroEndsAt', 'roundResultEndsAt',
+          'lastEliminatedIds', 'lastEliminatedNames', 'lastEventMessage',
+          'createdAt', 'updatedAt'
+        ])
+        && data.code is string && data.code.size() >= 4 && data.code.size() <= 32 && data.code.matches('^warkursigame[0-9]+$')
+        && data.roomName is string && data.roomName.size() >= 1 && data.roomName.size() <= 40
+        && data.hostId is string && data.hostId.size() >= 1 && data.hostId.size() <= 64
+        && data.hostName is string && data.hostName.size() >= 1 && data.hostName.size() <= 30
+        && data.maxPlayers is number && data.maxPlayers >= 2 && data.maxPlayers <= 50
+        && data.winnerCount is number && data.winnerCount >= 1 && data.winnerCount <= 20
+        && data.effectiveWinnerCount is number && data.effectiveWinnerCount >= 1 && data.effectiveWinnerCount <= 20
+        && data.prizes is list && data.prizes.size() >= 1 && data.prizes.size() <= 20 && data.prizes[0] is string
+        && data.regDurationMin is number && data.regDurationMin >= 1 && data.regDurationMin <= 60
+        && data.regEndsAt is number && data.regEndsAt >= 0 && data.regEndsAt <= 9999999999999
+        && data.registrationClosed is bool
+        && isValidTrack(data.track)
+        && isValidPhase(data.phase)
+        && data.round is number && data.round >= 1 && data.round <= 100
+        && data.isWinnerZone is bool
+        && data.chairs is list && data.chairs.size() <= 50
+        && data.playerCount is number && data.playerCount >= 0 && data.playerCount <= 50
+        && isValidOptionalNumber(data.musicStartAt)
+        && isValidOptionalNumber(data.musicStopAt)
+        && data.trackOffsetSec is number && data.trackOffsetSec >= 0 && data.trackOffsetSec <= 120
+        && isValidOptionalNumber(data.grabDeadlineAt)
+        && isValidOptionalNumber(data.roundIntroEndsAt)
+        && isValidOptionalNumber(data.roundResultEndsAt)
+        && data.lastEliminatedIds is list && data.lastEliminatedIds.size() <= 50
+        && data.lastEliminatedNames is list && data.lastEliminatedNames.size() <= 50
+        && isValidOptionalString(data.lastEventMessage, 200)
+        && data.createdAt is number && data.createdAt >= 0 && data.createdAt <= 9999999999999
+        && data.updatedAt is number && data.updatedAt >= 0 && data.updatedAt <= 9999999999999;
+    }
+
+    function isValidPlayer(data) {
+      return data.keys().hasAll([
+          'id', 'name', 'color', 'accentColor', 'isHost', 'isBot',
+          'connected', 'readyAudio', 'alive', 'chairIndex',
+          'eliminatedRound', 'winnerRank', 'joinedAt', 'orbitAngleOffset'
+        ])
+        && data.keys().hasOnly([
+          'id', 'name', 'color', 'accentColor', 'isHost', 'isBot',
+          'connected', 'readyAudio', 'alive', 'chairIndex',
+          'eliminatedRound', 'winnerRank', 'joinedAt', 'orbitAngleOffset'
+        ])
+        && data.id is string && data.id.size() >= 1 && data.id.size() <= 64
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 24
+        && data.color is string && data.color.size() >= 4 && data.color.size() <= 16
+        && data.accentColor is string && data.accentColor.size() >= 4 && data.accentColor.size() <= 16
+        && data.isHost is bool
+        && data.isBot is bool
+        && data.connected is bool
+        && data.readyAudio is bool
+        && data.alive is bool
+        && isValidOptionalNumber(data.chairIndex)
+        && isValidOptionalNumber(data.eliminatedRound)
+        && isValidOptionalNumber(data.winnerRank)
+        && data.joinedAt is number && data.joinedAt >= 0 && data.joinedAt <= 9999999999999
+        && data.orbitAngleOffset is number && data.orbitAngleOffset >= -100 && data.orbitAngleOffset <= 100;
+    }
+
+    function isValidDeviceClaim(data) {
+      return data.keys().hasAll(['playerId', 'playerName', 'claimedAt'])
+        && data.keys().hasOnly(['playerId', 'playerName', 'claimedAt'])
+        && data.playerId is string && data.playerId.size() >= 1 && data.playerId.size() <= 64
+        && data.playerName is string && data.playerName.size() >= 1 && data.playerName.size() <= 24
+        && data.claimedAt is number && data.claimedAt >= 0 && data.claimedAt <= 9999999999999;
+    }
+
+    function isValidMetaState(data) {
+      return data.keys().hasAll(['nextLinkNumber'])
+        && data.keys().hasOnly(['nextLinkNumber'])
+        && data.nextLinkNumber is number
+        && data.nextLinkNumber >= 1
+        && data.nextLinkNumber <= 999999;
+    }
+
+    function isValidWinnerHistory(data) {
+      return data.keys().hasAll(['id', 'roomCode', 'finishedAt', 'trackName', 'winners'])
+        && data.keys().hasOnly(['id', 'roomCode', 'finishedAt', 'trackName', 'winners'])
+        && data.id is string && data.id.size() >= 1 && data.id.size() <= 64
+        && data.roomCode is string && data.roomCode.size() >= 4 && data.roomCode.size() <= 32
+        && data.finishedAt is number && data.finishedAt >= 0 && data.finishedAt <= 9999999999999
+        && data.trackName is string && data.trackName.size() <= 140
+        && data.winners is list && data.winners.size() <= 20;
+    }
+
+    // ---- Startup connection probe ----
+    match /test/{docId} {
+      allow get: if docId == 'connection';
+    }
+
+    // ---- Sequential link counter ----
+    match /meta/{docId} {
+      allow get: if docId == 'state';
+      allow create: if docId == 'state' && isValidMetaState(incoming()) && incoming().nextLinkNumber == 2;
+      allow update: if docId == 'state' && isValidMetaState(incoming()) && (
+        isOwner() ||
+        (incoming().diff(existing()).affectedKeys().hasOnly(['nextLinkNumber'])
+          && incoming().nextLinkNumber == existing().nextLinkNumber + 1)
+      );
+      allow delete: if isOwner();
+    }
+
+    // ---- Game Rooms (persistent until Owner deletes!) ----
+    match /rooms/{roomCode} {
+      allow get: if isValidId(roomCode);
+      // Public room directory stores zero PII; safe to list for all players
+      allow list: if resource.data.code is string && resource.data.phase is string;
+      allow create: if isValidId(roomCode)
+        && isValidRoom(incoming())
+        && incoming().code == roomCode
+        && incoming().phase == 'LOBBY'
+        && incoming().registrationClosed == false;
+      allow update: if isValidId(roomCode)
+        && isValidRoom(incoming())
+        && existing().phase != 'FINISHED'
+        && incoming().code == existing().code
+        && incoming().hostId == existing().hostId
+        && incoming().createdAt == existing().createdAt
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'phase', 'round', 'isWinnerZone', 'chairs', 'playerCount',
+          'registrationClosed', 'regEndsAt', 'effectiveWinnerCount',
+          'musicStartAt', 'musicStopAt', 'trackOffsetSec',
+          'grabDeadlineAt', 'roundIntroEndsAt', 'roundResultEndsAt',
+          'lastEliminatedIds', 'lastEliminatedNames', 'lastEventMessage',
+          'updatedAt'
+        ]);
+      allow delete: if isValidId(roomCode) && isOwner();
+
+      // ---- Players Subcollection ----
+      match /players/{playerId} {
+        allow get: if isValidId(roomCode) && isValidId(playerId);
+        allow list: if isValidId(roomCode) && resource.data.id is string;
+        allow create: if isValidId(roomCode) && isValidId(playerId)
+          && isValidPlayer(incoming())
+          && incoming().id == playerId
+          && existsAfter(/databases/$(database)/documents/rooms/$(roomCode))
+          && getAfter(/databases/$(database)/documents/rooms/$(roomCode)).data.phase == 'LOBBY'
+          && getAfter(/databases/$(database)/documents/rooms/$(roomCode)).data.registrationClosed == false;
+        allow update: if isValidId(roomCode) && isValidId(playerId)
+          && isValidPlayer(incoming())
+          && incoming().id == existing().id
+          && incoming().isHost == existing().isHost
+          && incoming().isBot == existing().isBot
+          && incoming().joinedAt == existing().joinedAt
+          && get(/databases/$(database)/documents/rooms/$(roomCode)).data.phase != 'FINISHED'
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'connected', 'readyAudio', 'alive', 'chairIndex', 'eliminatedRound', 'winnerRank'
+          ]);
+        allow delete: if isValidId(roomCode) && isValidId(playerId) && (
+          isOwner() ||
+          (existing().isBot == true
+            && get(/databases/$(database)/documents/rooms/$(roomCode)).data.phase in ['LOBBY', 'WAITING_READY'])
+        );
+      }
+
+      // ---- Device Claims (1 device = 1 name per room) ----
+      match /devices/{deviceId} {
+        allow get: if isValidId(roomCode) && isValidId(deviceId);
+        allow create: if isValidId(roomCode) && isValidId(deviceId)
+          && isValidDeviceClaim(incoming())
+          && existsAfter(/databases/$(database)/documents/rooms/$(roomCode));
+        allow delete: if isValidId(roomCode) && isValidId(deviceId) && isOwner();
+      }
+    }
+
+    // ---- Winner History (Owner Panel) ----
+    match /winnerHistory/{recordId} {
+      allow list: if isOwner();
+      allow get: if isValidId(recordId) && isOwner();
+      allow create: if isValidId(recordId)
+        && isValidWinnerHistory(incoming())
+        && incoming().id == recordId
+        && exists(/databases/$(database)/documents/rooms/$(incoming().roomCode));
+      allow delete: if isValidId(recordId) && isOwner();
+    }
+  }
+}

@@ -1,21 +1,13 @@
 import { useEffect, useState } from 'react';
 import { ArrowLeft, LogIn, Users, AlertCircle } from 'lucide-react';
-import type { MusicTrack, RoomState } from '../shared/types.ts';
+import type { RoomState } from '../shared/types.ts';
 import { getOrCreateDeviceId } from '../utils/deviceId.ts';
-import { apiUrl, safeJson } from '../utils/api.ts';
-
-interface RoomPreview {
-  code: string;
-  roomName?: string;
-  hostName: string;
-  playerCount: number;
-  maxPlayers?: number;
-  winnerCount: number;
-  registrationClosed: boolean;
-  phase: string;
-  track: MusicTrack;
-  alreadyJoinedName?: string | null;
-}
+import {
+  fetchRoomPreview,
+  joinRoomInFirestore,
+  JoinRoomError,
+  type RoomPreviewData,
+} from '../services/firestoreGame.ts';
 
 function parseRoomSlugInput(raw: string): string {
   const trimmed = raw.trim().toLowerCase();
@@ -51,7 +43,7 @@ export function JoinRoomScreen({
   }, [initialCode]);
 
   const [name, setName] = useState('');
-  const [preview, setPreview] = useState<RoomPreview | null>(null);
+  const [preview, setPreview] = useState<RoomPreviewData | null>(null);
   const [previewError, setPreviewError] = useState<string | null>(null);
   const [checking, setChecking] = useState(false);
   const [submitting, setSubmitting] = useState(false);
@@ -71,35 +63,31 @@ export function JoinRoomScreen({
       return;
     }
 
-    const controller = new AbortController();
+    let cancelled = false;
     const timer = window.setTimeout(() => {
       setChecking(true);
       setPreviewError(null);
       const deviceId = getOrCreateDeviceId();
-      fetch(
-        apiUrl(`/api/rooms/${encodeURIComponent(normalizedSlug)}?deviceId=${encodeURIComponent(deviceId)}`),
-        { signal: controller.signal }
-      )
-        .then(async (res) => {
-          const data = await safeJson<RoomPreview & { error?: string }>(
-            res,
-            'Room tidak ketemu.'
-          );
-          if (!res.ok) throw new Error(data.error || 'Room tidak ketemu.');
-          setPreview(data);
+      fetchRoomPreview(normalizedSlug, deviceId)
+        .then((data) => {
+          if (!cancelled) setPreview(data);
         })
         .catch((err) => {
-          if ((err as Error).name !== 'AbortError') {
-            setPreview(null);
-            setPreviewError((err as Error).message);
-          }
+          if (cancelled) return;
+          setPreview(null);
+          const rawMsg = (err as Error).message || '';
+          setPreviewError(
+            rawMsg.startsWith('{') ? 'Gagal mengecek room. Coba lagi!' : rawMsg || 'Room tidak ketemu.'
+          );
         })
-        .finally(() => setChecking(false));
+        .finally(() => {
+          if (!cancelled) setChecking(false);
+        });
     }, 280);
 
     return () => {
+      cancelled = true;
       clearTimeout(timer);
-      controller.abort();
     };
   }, [normalizedSlug]);
 
@@ -119,30 +107,23 @@ export function JoinRoomScreen({
 
     setSubmitting(true);
     try {
-      const res = await fetch(apiUrl(`/api/rooms/${encodeURIComponent(normalizedSlug)}/join`), {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          name: name.trim(),
-          deviceId: getOrCreateDeviceId(),
-        }),
+      const { room, playerId } = await joinRoomInFirestore({
+        code: normalizedSlug,
+        name: name.trim(),
+        deviceId: getOrCreateDeviceId(),
       });
-      const data = await safeJson<{
-        error?: string;
-        finished?: boolean;
-        room?: RoomState;
-        playerId?: string;
-        existingPlayerId?: string;
-        existingPlayerName?: string;
-      }>(res, 'Gagal masuk room.');
-      if (res.status === 409 && data.finished) {
+      onJoined(room, playerId);
+    } catch (err) {
+      if (err instanceof JoinRoomError && err.finished) {
         setPreview((prev) =>
           prev
             ? { ...prev, phase: 'FINISHED' }
             : {
                 code: normalizedSlug,
+                roomName: normalizedSlug,
                 hostName: '',
                 playerCount: 0,
+                maxPlayers: 12,
                 winnerCount: 1,
                 registrationClosed: true,
                 phase: 'FINISHED',
@@ -155,25 +136,20 @@ export function JoinRoomScreen({
                   durationMs: 0,
                   previewDurationSec: 30,
                 },
+                alreadyJoinedName: null,
               }
         );
         return;
       }
-      if (res.status === 409 && data.existingPlayerId && data.room) {
-        setError(data.error || 'HP ini sudah terdaftar di room ini.');
-        setExistingSession({
-          room: data.room,
-          playerId: data.existingPlayerId,
-          playerName: data.existingPlayerName || 'Pemain',
-        });
+      if (err instanceof JoinRoomError && err.existingSession) {
+        setError(err.message);
+        setExistingSession(err.existingSession);
         return;
       }
-      if (!res.ok || !data.room || !data.playerId) {
-        throw new Error(data.error || 'Gagal masuk room.');
-      }
-      onJoined(data.room, data.playerId);
-    } catch (err) {
-      setError((err as Error).message);
+      const rawMsg = (err as Error).message || '';
+      setError(
+        rawMsg.startsWith('{') ? 'Gagal masuk room. Coba lagi ya!' : rawMsg || 'Gagal masuk room.'
+      );
     } finally {
       setSubmitting(false);
     }

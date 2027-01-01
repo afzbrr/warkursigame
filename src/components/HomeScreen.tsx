@@ -2,7 +2,7 @@ import { useCallback, useEffect, useState } from 'react';
 import { Plus, LogIn, Radio, Shield, RefreshCw, Users } from 'lucide-react';
 import type { PublicRoomListItem } from '../shared/types.ts';
 import { WarKursiLogo, CreatorSticker, Chair3DSvg } from './GameAssets.tsx';
-import { apiUrl, safeJson } from '../utils/api.ts';
+import { subscribePublicRooms } from '../services/firestoreGame.ts';
 
 export function HomeScreen({
   onCreateClick,
@@ -17,25 +17,25 @@ export function HomeScreen({
 }) {
   const [rooms, setRooms] = useState<PublicRoomListItem[]>([]);
   const [loadingRooms, setLoadingRooms] = useState(true);
+  const [subKey, setSubKey] = useState(0);
 
-  const loadRooms = useCallback(async () => {
-    try {
-      const res = await fetch(apiUrl('/api/rooms'));
-      if (!res.ok) return;
-      const data = await safeJson<{ rooms?: PublicRoomListItem[] }>(res, '');
-      setRooms(Array.isArray(data.rooms) ? data.rooms : []);
-    } catch {
-      // keep previous list silently on transient fetch error
-    } finally {
-      setLoadingRooms(false);
-    }
+  const loadRooms = useCallback(() => {
+    setLoadingRooms(true);
+    setSubKey((k) => k + 1);
   }, []);
 
   useEffect(() => {
-    loadRooms();
-    const timer = window.setInterval(loadRooms, 5000);
-    return () => clearInterval(timer);
-  }, [loadRooms]);
+    const unsub = subscribePublicRooms(
+      (list) => {
+        setRooms(list);
+        setLoadingRooms(false);
+      },
+      () => {
+        setLoadingRooms(false);
+      }
+    );
+    return () => unsub();
+  }, [subKey]);
 
   const getStatusBadge = (room: PublicRoomListItem) => {
     if (room.phase === 'FINISHED') {

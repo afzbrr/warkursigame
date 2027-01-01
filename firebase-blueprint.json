@@ -1,0 +1,161 @@
+{
+  "entities": {
+    "MetaState": {
+      "title": "MetaState",
+      "description": "Global sequential room link counter",
+      "type": "object",
+      "properties": {
+        "nextLinkNumber": {
+          "type": "number",
+          "description": "Next sequential number used to build warkursigame01, warkursigame02, etc."
+        }
+      },
+      "required": ["nextLinkNumber"]
+    },
+    "Room": {
+      "title": "Room",
+      "description": "Public musical chairs game room state synced in real time",
+      "type": "object",
+      "properties": {
+        "code": { "type": "string", "minLength": 4, "maxLength": 32, "pattern": "^warkursigame[0-9]+$" },
+        "roomName": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "hostId": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "hostName": { "type": "string", "minLength": 1, "maxLength": 30 },
+        "maxPlayers": { "type": "number" },
+        "winnerCount": { "type": "number" },
+        "effectiveWinnerCount": { "type": "number" },
+        "prizes": { "type": "array", "description": "Prize labels for each winner rank (1..20)" },
+        "regDurationMin": { "type": "number" },
+        "regEndsAt": { "type": "number" },
+        "registrationClosed": { "type": "boolean" },
+        "track": { "type": "object", "description": "Selected iTunes track metadata" },
+        "phase": {
+          "type": "string",
+          "enum": ["LOBBY", "WAITING_READY", "ROUND_INTRO", "PLAYING_MUSIC", "GRAB_CHAIRS", "ROUND_RESULT", "FINISHED"]
+        },
+        "round": { "type": "number" },
+        "isWinnerZone": { "type": "boolean" },
+        "chairs": { "type": "array", "description": "Current round chairs (max 50)" },
+        "playerCount": { "type": "number" },
+        "musicStartAt": { "type": ["number", "null"] },
+        "musicStopAt": { "type": ["number", "null"] },
+        "trackOffsetSec": { "type": "number" },
+        "grabDeadlineAt": { "type": ["number", "null"] },
+        "roundIntroEndsAt": { "type": ["number", "null"] },
+        "roundResultEndsAt": { "type": ["number", "null"] },
+        "lastEliminatedIds": { "type": "array", "description": "IDs eliminated last round (max 50)" },
+        "lastEliminatedNames": { "type": "array", "description": "Names eliminated last round (max 50)" },
+        "lastEventMessage": { "type": ["string", "null"], "maxLength": 200 },
+        "createdAt": { "type": "number" },
+        "updatedAt": { "type": "number" }
+      },
+      "required": [
+        "code",
+        "roomName",
+        "hostId",
+        "hostName",
+        "maxPlayers",
+        "winnerCount",
+        "effectiveWinnerCount",
+        "prizes",
+        "regDurationMin",
+        "regEndsAt",
+        "registrationClosed",
+        "track",
+        "phase",
+        "round",
+        "isWinnerZone",
+        "chairs",
+        "playerCount",
+        "trackOffsetSec",
+        "lastEliminatedIds",
+        "lastEliminatedNames",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "Player": {
+      "title": "Player",
+      "description": "Participant inside a game room",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "name": { "type": "string", "minLength": 1, "maxLength": 24 },
+        "color": { "type": "string", "minLength": 4, "maxLength": 16 },
+        "accentColor": { "type": "string", "minLength": 4, "maxLength": 16 },
+        "isHost": { "type": "boolean" },
+        "isBot": { "type": "boolean" },
+        "connected": { "type": "boolean" },
+        "readyAudio": { "type": "boolean" },
+        "alive": { "type": "boolean" },
+        "chairIndex": { "type": ["number", "null"] },
+        "eliminatedRound": { "type": ["number", "null"] },
+        "winnerRank": { "type": ["number", "null"] },
+        "joinedAt": { "type": "number" },
+        "orbitAngleOffset": { "type": "number" }
+      },
+      "required": [
+        "id",
+        "name",
+        "color",
+        "accentColor",
+        "isHost",
+        "isBot",
+        "connected",
+        "readyAudio",
+        "alive",
+        "chairIndex",
+        "eliminatedRound",
+        "winnerRank",
+        "joinedAt",
+        "orbitAngleOffset"
+      ]
+    },
+    "DeviceClaim": {
+      "title": "DeviceClaim",
+      "description": "Ensures 1 device = 1 name per room without storing PII",
+      "type": "object",
+      "properties": {
+        "playerId": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "playerName": { "type": "string", "minLength": 1, "maxLength": 24 },
+        "claimedAt": { "type": "number" }
+      },
+      "required": ["playerId", "playerName", "claimedAt"]
+    },
+    "WinnerHistory": {
+      "title": "WinnerHistory",
+      "description": "Completed match winner record visible in Owner Panel",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "roomCode": { "type": "string", "minLength": 4, "maxLength": 32 },
+        "finishedAt": { "type": "number" },
+        "trackName": { "type": "string", "maxLength": 140 },
+        "winners": { "type": "array", "description": "Ranked winners list (max 20)" }
+      },
+      "required": ["id", "roomCode", "finishedAt", "trackName", "winners"]
+    }
+  },
+  "firestore": {
+    "/meta/{docId}": {
+      "schema": { "$ref": "#/entities/MetaState" },
+      "description": "Global sequential link counter document (meta/state)"
+    },
+    "/rooms/{roomCode}": {
+      "schema": { "$ref": "#/entities/Room" },
+      "description": "Persistent game rooms synced live across devices; only Owner can delete"
+    },
+    "/rooms/{roomCode}/players/{playerId}": {
+      "schema": { "$ref": "#/entities/Player" },
+      "description": "Players inside each game room"
+    },
+    "/rooms/{roomCode}/devices/{deviceId}": {
+      "schema": { "$ref": "#/entities/DeviceClaim" },
+      "description": "Device claim mapping for 1-device-1-name enforcement"
+    },
+    "/winnerHistory/{recordId}": {
+      "schema": { "$ref": "#/entities/WinnerHistory" },
+      "description": "Historical winner records shown inside Owner Panel"
+    }
+  }
+}

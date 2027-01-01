@@ -1,7 +1,20 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import type { ClientMessage, RoomPhase, RoomState, ServerMessage } from './shared/types.ts';
+import type { RoomPhase, RoomState } from './shared/types.ts';
 import { gameAudio } from './audio/gameAudio.ts';
-import { wsUrl } from './utils/api.ts';
+import {
+  addBotInFirestore,
+  clearBotsInFirestore,
+  getMinPlayersToStart,
+  hostAdvanceOrFinish,
+  hostBotPickChair,
+  hostResolveRound,
+  hostStartMatch,
+  hostStartMusicPhase,
+  hostStopMusicAndStartGrab,
+  markPlayerReadyAudio,
+  subscribeRoom,
+  tapChairTransaction,
+} from './services/firestoreGame.ts';
 import { HomeScreen } from './components/HomeScreen.tsx';
 import { CreateRoomScreen } from './components/CreateRoomScreen.tsx';
 import { JoinRoomScreen } from './components/JoinRoomScreen.tsx';
@@ -23,6 +36,12 @@ function getInitialRoomCodeFromUrl(): string {
   return '';
 }
 
+function getFriendlyMessage(err: unknown, fallback: string): string {
+  const msg = err instanceof Error ? err.message : String(err);
+  if (msg.startsWith('{')) return fallback;
+  return msg || fallback;
+}
+
 export default function App() {
   const initialInviteCode = useRef(getInitialRoomCodeFromUrl()).current;
 
@@ -31,7 +50,6 @@ export default function App() {
   const [room, setRoom] = useState<RoomState | null>(null);
   const [playerId, setPlayerId] = useState<string>('');
   const [audioReady, setAudioReady] = useState(false);
-  const [clockOffsetMs, setClockOffsetMs] = useState(0);
   const [globalNotice, setGlobalNotice] = useState<string | null>(null);
   const [earlyTapAlert, setEarlyTapAlert] = useState<{ id: number; message: string } | null>(null);
   const [chairToast, setChairToast] = useState<{ id: number; message: string } | null>(null);
@@ -39,26 +57,25 @@ export default function App() {
   const [confettiKey, setConfettiKey] = useState(0);
   const [ownerOpen, setOwnerOpen] = useState(false);
 
-  const wsRef = useRef<WebSocket | null>(null);
-  const reconnectTimerRef = useRef<number | null>(null);
+  const unsubRoomRef = useRef<(() => void) | null>(null);
   const stopAudioTimerRef = useRef<number | null>(null);
-  const pingSentAtRef = useRef<number>(0);
+  const phaseTimerRef = useRef<number | null>(null);
+  const botTimersRef = useRef<number[]>([]);
+  const botScheduledKeyRef = useRef<string>('');
+  const lobbyAutoStartAttemptedRef = useRef<string>('');
   const prevPhaseRef = useRef<RoomPhase | null>(null);
+  const prevTakenChairIdsRef = useRef<Map<number, string | null>>(new Map());
   const activeRoomCodeRef = useRef<string>('');
   const activePlayerIdRef = useRef<string>('');
-  const clockOffsetRef = useRef<number>(0);
-  const hasPongRef = useRef<boolean>(false);
-  const pingIntervalRef = useRef<number | null>(null);
 
   activeRoomCodeRef.current = room?.code || '';
   activePlayerIdRef.current = playerId;
-  clockOffsetRef.current = clockOffsetMs;
 
-  const sendWs = useCallback((msg: ClientMessage) => {
-    const ws = wsRef.current;
-    if (ws && ws.readyState === WebSocket.OPEN) {
-      ws.send(JSON.stringify(msg));
+  const clearBotTimers = useCallback(() => {
+    for (const id of botTimersRef.current) {
+      clearTimeout(id);
     }
+    botTimersRef.current = [];
   }, []);
 
   const showTempNotice = useCallback((message: string) => {
@@ -71,19 +88,22 @@ export default function App() {
   const resetToHome = useCallback(() => {
     activeRoomCodeRef.current = '';
     activePlayerIdRef.current = '';
-    if (wsRef.current) {
-      wsRef.current.close();
-      wsRef.current = null;
+    if (unsubRoomRef.current) {
+      unsubRoomRef.current();
+      unsubRoomRef.current = null;
     }
-    if (reconnectTimerRef.current !== null) {
-      clearTimeout(reconnectTimerRef.current);
-      reconnectTimerRef.current = null;
+    if (stopAudioTimerRef.current !== null) {
+      clearTimeout(stopAudioTimerRef.current);
+      stopAudioTimerRef.current = null;
     }
-    if (pingIntervalRef.current !== null) {
-      clearInterval(pingIntervalRef.current);
-      pingIntervalRef.current = null;
+    if (phaseTimerRef.current !== null) {
+      clearTimeout(phaseTimerRef.current);
+      phaseTimerRef.current = null;
     }
-    hasPongRef.current = false;
+    clearBotTimers();
+    botScheduledKeyRef.current = '';
+    lobbyAutoStartAttemptedRef.current = '';
+    prevTakenChairIdsRef.current = new Map();
     gameAudio.pause();
     setRoom(null);
     setPlayerId('');
@@ -91,150 +111,54 @@ export default function App() {
     setOptimisticChairIndex(null);
     setView('HOME');
     window.history.replaceState({}, '', '/');
-  }, []);
+  }, [clearBotTimers]);
 
-  const connectSocket = useCallback(
-    (code: string, pid: string) => {
-      if (wsRef.current) {
-        try {
-          wsRef.current.close();
-        } catch {
-          // ignore
-        }
-        wsRef.current = null;
-      }
-      if (reconnectTimerRef.current !== null) {
-        clearTimeout(reconnectTimerRef.current);
-        reconnectTimerRef.current = null;
+  const attachRoomSubscription = useCallback(
+    (code: string) => {
+      if (unsubRoomRef.current) {
+        unsubRoomRef.current();
+        unsubRoomRef.current = null;
       }
 
-      const ws = new WebSocket(wsUrl('/ws'));
-      wsRef.current = ws;
-
-      ws.onopen = () => {
-        ws.send(JSON.stringify({ type: 'JOIN_ROOM', code, playerId: pid } satisfies ClientMessage));
-        pingSentAtRef.current = Date.now();
-        ws.send(JSON.stringify({ type: 'PING' } satisfies ClientMessage));
-        if (pingIntervalRef.current !== null) {
-          clearInterval(pingIntervalRef.current);
-        }
-        pingIntervalRef.current = window.setInterval(() => {
-          if (ws.readyState === WebSocket.OPEN) {
-            pingSentAtRef.current = Date.now();
-            ws.send(JSON.stringify({ type: 'PING' } satisfies ClientMessage));
+      unsubRoomRef.current = subscribeRoom(
+        code,
+        (nextRoom) => {
+          if (!nextRoom) {
+            showTempNotice('Room dihapus oleh Owner.');
+            resetToHome();
+            return;
           }
-        }, 8000);
-      };
 
-      ws.onmessage = (event) => {
-        let msg: ServerMessage;
-        try {
-          msg = JSON.parse(String(event.data)) as ServerMessage;
-        } catch {
-          return;
-        }
-
-        if (msg.type === 'PONG') {
-          const rtt = Math.max(0, Date.now() - pingSentAtRef.current);
-          const estimatedServerNow = msg.serverNow + rtt / 2;
-          const nextOffset = estimatedServerNow - Date.now();
-          hasPongRef.current = true;
-          clockOffsetRef.current = nextOffset;
-          setClockOffsetMs(nextOffset);
-          return;
-        }
-
-        if (msg.type === 'ROOM_DELETED') {
-          showTempNotice(msg.message || 'Room di-reset oleh Owner.');
-          resetToHome();
-          return;
-        }
-
-        if (msg.type === 'ERROR') {
-          showTempNotice(msg.message);
-          return;
-        }
-
-        if (msg.type === 'EARLY_TAP') {
-          gameAudio.sfxEarlyTap();
-          if (typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') {
-            navigator.vibrate(120);
-          }
-          const alertId = Date.now();
-          setEarlyTapAlert({ id: alertId, message: msg.message });
-          window.setTimeout(() => {
-            setEarlyTapAlert((curr) => (curr?.id === alertId ? null : curr));
-          }, 950);
-          return;
-        }
-
-        if (msg.type === 'CHAIR_REJECTED') {
-          // Roll back optimistic seat if server rejected our tap
-          setOptimisticChairIndex((curr) => (curr === msg.chairIndex ? null : curr));
-          const toastId = Date.now();
-          setChairToast({ id: toastId, message: msg.message });
-          window.setTimeout(() => {
-            setChairToast((curr) => (curr?.id === toastId ? null : curr));
-          }, 900);
-          return;
-        }
-
-        if (msg.type === 'CHAIR_TAKEN') {
-          gameAudio.sfxChairGrab();
-          setRoom(msg.room);
-          if (msg.playerId === activePlayerIdRef.current) {
-            setOptimisticChairIndex(msg.chairIndex);
-            const toastId = Date.now();
-            setChairToast({ id: toastId, message: `DUDUK DI KURSI #${msg.chairIndex + 1}!` });
-            window.setTimeout(() => {
-              setChairToast((curr) => (curr?.id === toastId ? null : curr));
-            }, 950);
-          } else {
-            // If someone else beat us to our optimistic chair, clear it immediately
-            setOptimisticChairIndex((curr) => (curr === msg.chairIndex ? null : curr));
-          }
-          return;
-        }
-
-        if (
-          msg.type === 'ROOM_SYNC' ||
-          msg.type === 'PLAYER_JOINED' ||
-          msg.type === 'PLAYER_UPDATED' ||
-          msg.type === 'ROOM_UPDATED'
-        ) {
-          if (!hasPongRef.current) {
-            const approxOffset = msg.room.serverNow - Date.now();
-            clockOffsetRef.current = approxOffset;
-            setClockOffsetMs(approxOffset);
-          }
-          setRoom(msg.room);
-          if (msg.type === 'ROOM_SYNC') {
-            setPlayerId(msg.playerId);
-          }
-        }
-      };
-
-      ws.onclose = () => {
-        if (pingIntervalRef.current !== null) {
-          clearInterval(pingIntervalRef.current);
-          pingIntervalRef.current = null;
-        }
-        if (wsRef.current === ws) {
-          wsRef.current = null;
-        }
-        if (activeRoomCodeRef.current === code && activePlayerIdRef.current === pid) {
-          reconnectTimerRef.current = window.setTimeout(() => {
-            if (activeRoomCodeRef.current === code && activePlayerIdRef.current === pid) {
-              connectSocket(code, pid);
+          // Detect newly grabbed chairs to play SFX & clear stale optimistic state
+          const prevMap = prevTakenChairIdsRef.current;
+          const nextMap = new Map<number, string | null>();
+          let anyNewGrab = false;
+          for (const chair of nextRoom.chairs) {
+            nextMap.set(chair.index, chair.takenByPlayerId);
+            const prevOwner = prevMap.get(chair.index) ?? null;
+            if (prevOwner === null && chair.takenByPlayerId !== null) {
+              anyNewGrab = true;
+              if (chair.takenByPlayerId !== activePlayerIdRef.current) {
+                setOptimisticChairIndex((curr) => (curr === chair.index ? null : curr));
+              }
             }
-          }, 900);
+          }
+          prevTakenChairIdsRef.current = nextMap;
+          if (anyNewGrab && nextRoom.phase === 'GRAB_CHAIRS') {
+            gameAudio.sfxChairGrab();
+          }
+
+          setRoom(nextRoom);
+        },
+        () => {
+          showTempNotice('Koneksi ke database terganggu. Mencoba sambung ulang...');
         }
-      };
+      );
     },
-    [showTempNotice, resetToHome]
+    [resetToHome, showTempNotice]
   );
 
-  // Sync audio playback & exact server-determined stop time
+  // Sync audio playback & exact timestamped stop time
   useEffect(() => {
     if (!room) {
       gameAudio.pause();
@@ -264,20 +188,20 @@ export default function App() {
     }
 
     if (phase === 'PLAYING_MUSIC') {
-      const estimatedServerNow = Date.now() + clockOffsetRef.current;
+      const now = Date.now();
       const elapsedSinceStart = room.musicStartAt
-        ? Math.max(0, (estimatedServerNow - room.musicStartAt) / 1000)
+        ? Math.max(0, (now - room.musicStartAt) / 1000)
         : 0;
       const startOffset = room.trackOffsetSec + elapsedSinceStart;
 
-      // Start song fresh at 0:00 when round 1 begins; otherwise sync live to exact server offset
+      // Start song fresh at 0:00 when round 1 begins; otherwise sync live to exact timestamp offset
       if (prevPhase !== 'PLAYING_MUSIC') {
         const targetOffset = room.round === 1 && elapsedSinceStart < 0.8 ? 0 : startOffset;
         gameAudio.playFromOffset(room.track.previewUrl, targetOffset);
       }
 
       if (room.musicStopAt) {
-        const msUntilStop = room.musicStopAt - estimatedServerNow;
+        const msUntilStop = room.musicStopAt - now;
         if (msUntilStop > 0) {
           stopAudioTimerRef.current = window.setTimeout(() => {
             gameAudio.pause();
@@ -300,7 +224,6 @@ export default function App() {
     } else if (phase === 'FINISHED') {
       gameAudio.pause();
     } else if (phase === 'LOBBY' || phase === 'WAITING_READY') {
-      // Keep music playing continuously before START once user unlocked audio
       if (audioReady && room.track.previewUrl) {
         gameAudio.playContinuousLoop(room.track.previewUrl);
       }
@@ -308,95 +231,205 @@ export default function App() {
         setAudioReady(false);
       }
     } else if (phase === 'ROUND_INTRO') {
-      // Pause lobby music during intro so round 1 starts cleanly from 0:00
       gameAudio.pause();
     }
   }, [room, audioReady]);
 
-  // Immediately re-sync clock & room when player returns from WhatsApp or wakes phone screen
+  // Host-authoritative game loop timers (runs directly via Firestore, no separate Node server needed!)
   useEffect(() => {
-    const handleVisibility = () => {
-      if (document.visibilityState !== 'visible') return;
-      const code = activeRoomCodeRef.current;
-      const pid = activePlayerIdRef.current;
-      if (!code || !pid) return;
-      const ws = wsRef.current;
-      if (ws && ws.readyState === WebSocket.OPEN) {
-        pingSentAtRef.current = Date.now();
-        ws.send(JSON.stringify({ type: 'PING' } satisfies ClientMessage));
-        ws.send(JSON.stringify({ type: 'JOIN_ROOM', code, playerId: pid } satisfies ClientMessage));
-      } else {
-        connectSocket(code, pid);
+    if (phaseTimerRef.current !== null) {
+      clearTimeout(phaseTimerRef.current);
+      phaseTimerRef.current = null;
+    }
+
+    if (!room || !playerId) {
+      clearBotTimers();
+      botScheduledKeyRef.current = '';
+      return;
+    }
+
+    const isHost = room.players.some((p) => p.id === playerId && p.isHost);
+    if (!isHost) {
+      clearBotTimers();
+      return;
+    }
+
+    const code = room.code;
+    const now = Date.now();
+
+    if (room.phase === 'LOBBY' || room.phase === 'WAITING_READY') {
+      clearBotTimers();
+      botScheduledKeyRef.current = '';
+      const minPlayers = getMinPlayersToStart(room.winnerCount);
+      const connected = room.players.filter((p) => p.connected);
+      const allReady = connected.every((p) => p.isBot || p.readyAudio);
+      if (connected.length >= minPlayers && allReady && room.regEndsAt > 0) {
+        const key = `${code}-${room.regEndsAt}-${connected.length}`;
+        const msUntilAutoStart = Math.max(200, room.regEndsAt - now);
+        phaseTimerRef.current = window.setTimeout(() => {
+          if (lobbyAutoStartAttemptedRef.current === key) return;
+          lobbyAutoStartAttemptedRef.current = key;
+          hostStartMatch(code, false).catch(() => {});
+        }, msUntilAutoStart);
       }
-    };
-    document.addEventListener('visibilitychange', handleVisibility);
-    return () => {
-      document.removeEventListener('visibilitychange', handleVisibility);
-    };
-  }, [connectSocket]);
+      return;
+    }
+
+    if (room.phase === 'ROUND_INTRO') {
+      clearBotTimers();
+      botScheduledKeyRef.current = '';
+      const delay = room.roundIntroEndsAt ? Math.max(150, room.roundIntroEndsAt - now) : 1200;
+      phaseTimerRef.current = window.setTimeout(() => {
+        hostStartMusicPhase(code).catch(() => {});
+      }, delay);
+      return;
+    }
+
+    if (room.phase === 'PLAYING_MUSIC') {
+      clearBotTimers();
+      botScheduledKeyRef.current = '';
+      const delay = room.musicStopAt ? Math.max(100, room.musicStopAt - now) : 4500;
+      phaseTimerRef.current = window.setTimeout(() => {
+        hostStopMusicAndStartGrab(code).catch(() => {});
+      }, delay);
+      return;
+    }
+
+    if (room.phase === 'GRAB_CHAIRS') {
+      const allTaken =
+        room.chairs.length > 0 && room.chairs.every((c) => c.takenByPlayerId !== null);
+      if (allTaken) {
+        clearBotTimers();
+        phaseTimerRef.current = window.setTimeout(() => {
+          hostResolveRound(code).catch(() => {});
+        }, 80);
+        return;
+      }
+
+      const deadlineDelay = room.grabDeadlineAt ? Math.max(150, room.grabDeadlineAt - now) : 5500;
+      phaseTimerRef.current = window.setTimeout(() => {
+        hostResolveRound(code).catch(() => {});
+      }, deadlineDelay);
+
+      const roundKey = `${code}-r${room.round}`;
+      if (botScheduledKeyRef.current !== roundKey) {
+        botScheduledKeyRef.current = roundKey;
+        clearBotTimers();
+        const bots = room.players.filter((p) => p.isBot && p.alive && p.chairIndex === null);
+        for (const bot of bots) {
+          const botDelay = Math.floor(650 + Math.random() * 1950);
+          const tid = window.setTimeout(async () => {
+            try {
+              const finishedAll = await hostBotPickChair(code, bot.id, bot.name);
+              if (finishedAll) {
+                await hostResolveRound(code);
+              }
+            } catch {
+              // ignore bot race conflicts
+            }
+          }, botDelay);
+          botTimersRef.current.push(tid);
+        }
+      }
+      return;
+    }
+
+    if (room.phase === 'ROUND_RESULT') {
+      clearBotTimers();
+      botScheduledKeyRef.current = '';
+      const delay = room.roundResultEndsAt ? Math.max(200, room.roundResultEndsAt - now) : 2400;
+      phaseTimerRef.current = window.setTimeout(() => {
+        hostAdvanceOrFinish(code).catch(() => {});
+      }, delay);
+      return;
+    }
+
+    clearBotTimers();
+  }, [room, playerId, clearBotTimers]);
 
   useEffect(() => {
     return () => {
       gameAudio.pause();
-      if (wsRef.current) wsRef.current.close();
-      if (reconnectTimerRef.current !== null) clearTimeout(reconnectTimerRef.current);
-      if (pingIntervalRef.current !== null) clearInterval(pingIntervalRef.current);
+      if (unsubRoomRef.current) unsubRoomRef.current();
       if (stopAudioTimerRef.current !== null) clearTimeout(stopAudioTimerRef.current);
+      if (phaseTimerRef.current !== null) clearTimeout(phaseTimerRef.current);
+      clearBotTimers();
     };
-  }, []);
+  }, [clearBotTimers]);
 
   const enterRoom = useCallback(
     (nextRoom: RoomState, pid: string) => {
       const isHostEntering = nextRoom.players.some((p) => p.id === pid && p.isHost);
+      prevTakenChairIdsRef.current = new Map(
+        nextRoom.chairs.map((c) => [c.index, c.takenByPlayerId])
+      );
       setRoom(nextRoom);
       setPlayerId(pid);
-      // Host already unlocked and started looping music when picking the song
       setAudioReady(isHostEntering && gameAudio.isPlaying());
       setOptimisticChairIndex(null);
-      setClockOffsetMs(nextRoom.serverNow - Date.now());
       setView('ROOM');
       window.history.replaceState({}, '', `/${nextRoom.code}`);
-      connectSocket(nextRoom.code, pid);
+      attachRoomSubscription(nextRoom.code);
     },
-    [connectSocket]
+    [attachRoomSubscription]
   );
 
   const handleReadyAudio = useCallback(() => {
-    // Play selected song in a continuous loop until host hits START and round stops!
     gameAudio.unlock(room?.track.previewUrl || '');
     if (room?.track.previewUrl) {
       gameAudio.playContinuousLoop(room.track.previewUrl);
     }
     setAudioReady(true);
-    sendWs({ type: 'READY_AUDIO' });
-  }, [room, sendWs]);
+    if (room && playerId) {
+      markPlayerReadyAudio(room.code, playerId).catch(() => {});
+    }
+  }, [room, playerId]);
 
-  const handleStartGame = useCallback(() => {
-    gameAudio.unlock(room?.track.previewUrl || '');
-    if (room?.track.previewUrl) {
+  const handleStartGame = useCallback(async () => {
+    if (!room) return;
+    gameAudio.unlock(room.track.previewUrl || '');
+    if (room.track.previewUrl) {
       gameAudio.playContinuousLoop(room.track.previewUrl);
     }
     setAudioReady(true);
-    sendWs({ type: 'START_GAME' });
-  }, [room, sendWs]);
+    try {
+      const res = await hostStartMatch(room.code, true);
+      if (!res.started && res.message) {
+        showTempNotice(res.message);
+      }
+    } catch (err) {
+      showTempNotice(getFriendlyMessage(err, 'Gagal memulai permainan.'));
+    }
+  }, [room, showTempNotice]);
 
-  const handleAddBot = useCallback(() => {
-    sendWs({ type: 'ADD_BOT' });
-  }, [sendWs]);
+  const handleAddBot = useCallback(async () => {
+    if (!room) return;
+    try {
+      await addBotInFirestore(room.code);
+    } catch (err) {
+      showTempNotice(getFriendlyMessage(err, 'Gagal menambah bot.'));
+    }
+  }, [room, showTempNotice]);
 
-  const handleClearBots = useCallback(() => {
-    sendWs({ type: 'CLEAR_BOTS' });
-  }, [sendWs]);
+  const handleClearBots = useCallback(async () => {
+    if (!room) return;
+    try {
+      await clearBotsInFirestore(room.code);
+    } catch (err) {
+      showTempNotice(getFriendlyMessage(err, 'Gagal menghapus bot.'));
+    }
+  }, [room, showTempNotice]);
 
   const handleUnlockAudioRetry = useCallback(() => {
     if (!room) return;
     gameAudio.unlock(room.track.previewUrl);
     setAudioReady(true);
-    sendWs({ type: 'READY_AUDIO' });
+    if (playerId) {
+      markPlayerReadyAudio(room.code, playerId).catch(() => {});
+    }
     if (room.phase === 'PLAYING_MUSIC') {
-      const estimatedServerNow = Date.now() + clockOffsetRef.current;
       const elapsedSinceStart = room.musicStartAt
-        ? Math.max(0, (estimatedServerNow - room.musicStartAt) / 1000)
+        ? Math.max(0, (Date.now() - room.musicStartAt) / 1000)
         : 0;
       const targetOffset =
         room.round === 1 && elapsedSinceStart < 0.8
@@ -412,11 +445,11 @@ export default function App() {
       gameAudio.sfxReady();
     }
     showTempNotice('Suara aktif & tersinkron!');
-  }, [room, sendWs, showTempNotice]);
+  }, [room, playerId, showTempNotice]);
 
   const handleTapChair = useCallback(
-    (chairIndex: number) => {
-      if (!room) return;
+    async (chairIndex: number) => {
+      if (!room || !playerId) return;
       if (room.phase === 'PLAYING_MUSIC' || room.phase === 'ROUND_INTRO') {
         gameAudio.sfxEarlyTap();
         if (typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') {
@@ -427,29 +460,49 @@ export default function App() {
         window.setTimeout(() => {
           setEarlyTapAlert((curr) => (curr?.id === alertId ? null : curr));
         }, 950);
-        sendWs({ type: 'TAP_CHAIR', chairIndex });
         return;
       }
 
-      if (room.phase === 'GRAB_CHAIRS') {
-        const self = room.players.find((p) => p.id === playerId);
-        const chair = room.chairs[chairIndex];
-        if (
-          self?.alive &&
-          self.chairIndex === null &&
-          optimisticChairIndex === null &&
-          chair &&
-          chair.takenByPlayerId === null
-        ) {
-          // Immediately sit stickman on chosen chair optimistically
-          setOptimisticChairIndex(chairIndex);
-          gameAudio.sfxChairGrab();
-        }
+      if (room.phase !== 'GRAB_CHAIRS') return;
+
+      const self = room.players.find((p) => p.id === playerId);
+      const chair = room.chairs[chairIndex];
+      if (!self || !self.alive || self.chairIndex !== null || optimisticChairIndex !== null) {
+        return;
+      }
+      if (!chair || chair.takenByPlayerId !== null) {
+        const toastId = Date.now();
+        setChairToast({ id: toastId, message: 'KEAMBIL!' });
+        window.setTimeout(() => {
+          setChairToast((curr) => (curr?.id === toastId ? null : curr));
+        }, 900);
+        return;
       }
 
-      sendWs({ type: 'TAP_CHAIR', chairIndex });
+      // Immediately lock seat optimistically for snappy tactile feedback
+      setOptimisticChairIndex(chairIndex);
+      gameAudio.sfxChairGrab();
+
+      const result = await tapChairTransaction(room.code, playerId, self.name, chairIndex);
+      if (result.status === 'TAKEN') {
+        const toastId = Date.now();
+        setChairToast({ id: toastId, message: `DUDUK DI KURSI #${chairIndex + 1}!` });
+        window.setTimeout(() => {
+          setChairToast((curr) => (curr?.id === toastId ? null : curr));
+        }, 950);
+        if (result.allTaken && self.isHost) {
+          hostResolveRound(room.code).catch(() => {});
+        }
+      } else {
+        setOptimisticChairIndex((curr) => (curr === chairIndex ? null : curr));
+        const toastId = Date.now();
+        setChairToast({ id: toastId, message: result.message || 'KEAMBIL!' });
+        window.setTimeout(() => {
+          setChairToast((curr) => (curr?.id === toastId ? null : curr));
+        }, 900);
+      }
     },
-    [room, playerId, optimisticChairIndex, sendWs]
+    [room, playerId, optimisticChairIndex]
   );
 
   const isIn3DRoom =
@@ -507,7 +560,7 @@ export default function App() {
           <WarKursi3DRoom
             room={room}
             selfId={playerId}
-            clockOffsetMs={clockOffsetMs}
+            clockOffsetMs={0}
             audioReady={audioReady}
             optimisticChairIndex={optimisticChairIndex}
             earlyTapAlert={earlyTapAlert}

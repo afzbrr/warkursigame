@@ -1,4 +1,5 @@
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
+import { onAuthStateChanged, signInWithPopup, signOut, type User } from 'firebase/auth';
 import {
   X,
   Shield,
@@ -10,7 +11,23 @@ import {
   RefreshCw,
 } from 'lucide-react';
 import type { OwnerDashboardData } from '../shared/types.ts';
-import { apiUrl, safeJson } from '../utils/api.ts';
+import { auth, googleProvider, OWNER_EMAIL } from '../firebase.ts';
+import {
+  fetchOwnerDashboardFromFirestore,
+  ownerDeleteRoom,
+  ownerResetAllRooms,
+  ownerResetLinks,
+  ownerResetWinners,
+} from '../services/firestoreGame.ts';
+
+function formatFriendlyError(err: unknown, fallback: string): string {
+  const msg = err instanceof Error ? err.message : String(err);
+  if (msg.includes('popup-closed-by-user')) return 'Login dibatalkan.';
+  if (msg.includes('popup-blocked')) return 'Popup login diblokir browser. Izinkan popup lalu coba lagi.';
+  if (msg.includes('permission-denied')) return 'Akses ditolak. Pastikan login memakai akun Google Owner.';
+  if (msg.startsWith('{')) return fallback;
+  return msg || fallback;
+}
 
 export function OwnerPanelModal({
   open,
@@ -21,131 +38,106 @@ export function OwnerPanelModal({
   onClose: () => void;
   onActionFeedback?: (msg: string) => void;
 }) {
-  const [token, setToken] = useState<string>('');
-  const [needsSetup, setNeedsSetup] = useState(false);
-  const [checkingStatus, setCheckingStatus] = useState(false);
-  const [password, setPassword] = useState('');
+  const [user, setUser] = useState<User | null>(() => auth.currentUser);
+  const [authReady, setAuthReady] = useState(false);
   const [authError, setAuthError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
   const [dashboard, setDashboard] = useState<OwnerDashboardData | null>(null);
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
 
-  const fetchStatus = async () => {
-    setCheckingStatus(true);
-    setAuthError(null);
-    try {
-      const res = await fetch(apiUrl('/api/owner/status'));
-      const data = await safeJson<{ needsSetup?: boolean }>(res, 'Gagal mengecek status owner.');
-      setNeedsSetup(Boolean(data.needsSetup));
-    } catch (err) {
-      setAuthError((err as Error).message || 'Gagal mengecek status owner.');
-    } finally {
-      setCheckingStatus(false);
-    }
-  };
+  const isVerifiedOwner = Boolean(
+    user &&
+      user.emailVerified &&
+      user.email?.toLowerCase() === OWNER_EMAIL.toLowerCase()
+  );
 
-  const fetchDashboard = async (activeToken: string) => {
+  useEffect(() => {
+    const unsub = onAuthStateChanged(auth, (current) => {
+      setUser(current);
+      setAuthReady(true);
+    });
+    return () => unsub();
+  }, []);
+
+  const fetchDashboard = useCallback(async () => {
     setLoading(true);
     try {
-      const res = await fetch(apiUrl('/api/owner/dashboard'), {
-        headers: { Authorization: `Bearer ${activeToken}` },
-      });
-      if (res.status === 401) {
-        setToken('');
-        setDashboard(null);
-        return;
-      }
-      const data = await safeJson<OwnerDashboardData>(res, 'Gagal memuat data panel owner.');
+      const data = await fetchOwnerDashboardFromFirestore();
       setDashboard(data);
     } catch (err) {
-      setStatusMsg((err as Error).message || 'Gagal memuat data panel owner.');
+      setStatusMsg(formatFriendlyError(err, 'Gagal memuat data panel owner.'));
     } finally {
       setLoading(false);
     }
-  };
+  }, []);
 
   useEffect(() => {
     if (!open) return;
     setStatusMsg(null);
-    if (token) {
-      fetchDashboard(token);
+    setAuthError(null);
+    if (isVerifiedOwner) {
+      fetchDashboard();
     } else {
-      fetchStatus();
+      setDashboard(null);
     }
-  }, [open, token]);
+  }, [open, isVerifiedOwner, fetchDashboard]);
 
   if (!open) return null;
 
-  const handleAuthSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
+  const handleGoogleLogin = async () => {
     setAuthError(null);
     setLoading(true);
     try {
-      const endpoint = needsSetup ? '/api/owner/setup' : '/api/owner/login';
-      const res = await fetch(apiUrl(endpoint), {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ password }),
-      });
-      const data = await safeJson<{ token?: string; error?: string }>(res, 'Gagal masuk panel owner.');
-      if (!res.ok || !data.token) {
-        throw new Error(data.error || 'Sandi owner salah!');
+      const cred = await signInWithPopup(auth, googleProvider);
+      const email = cred.user.email?.toLowerCase() || '';
+      if (email !== OWNER_EMAIL.toLowerCase()) {
+        await signOut(auth);
+        setAuthError(`Akun ${cred.user.email || 'ini'} bukan akun Owner.`);
       }
-      setToken(data.token);
-      setPassword('');
-      setNeedsSetup(false);
-      await fetchDashboard(data.token);
     } catch (err) {
-      setAuthError((err as Error).message);
+      setAuthError(formatFriendlyError(err, 'Gagal masuk dengan Google.'));
     } finally {
       setLoading(false);
     }
   };
 
   const runOwnerAction = async (path: string, body?: Record<string, unknown>) => {
-    if (!token) return;
+    if (!isVerifiedOwner) return;
     setLoading(true);
     setStatusMsg(null);
     try {
-      const res = await fetch(apiUrl(path), {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${token}`,
-        },
-        body: JSON.stringify(body || {}),
-      });
-      const data = await safeJson<{ message?: string; error?: string }>(res, 'Aksi gagal dijalankan.');
-      if (res.status === 401) {
-        setToken('');
-        setDashboard(null);
-        return;
+      let msg = 'Berhasil!';
+      if (path === '/api/owner/reset-links') {
+        await ownerResetLinks();
+        msg = 'Urutan link di-reset ke warkursigame01.';
+      } else if (path === '/api/owner/reset-winners') {
+        await ownerResetWinners();
+        msg = 'Riwayat pemenang berhasil dikosongkan.';
+      } else if (path === '/api/owner/reset-room') {
+        const code = typeof body?.code === 'string' ? body.code : '';
+        if (code) {
+          await ownerDeleteRoom(code);
+          msg = `Room ${code} berhasil dihapus.`;
+        } else {
+          const count = await ownerResetAllRooms();
+          msg = `${count} room berhasil dihapus.`;
+        }
       }
-      if (!res.ok) {
-        throw new Error(data.error || 'Aksi gagal dijalankan.');
-      }
-      const msg = data.message || 'Berhasil!';
       setStatusMsg(msg);
       onActionFeedback?.(msg);
-      await fetchDashboard(token);
+      await fetchDashboard();
     } catch (err) {
-      setStatusMsg((err as Error).message);
+      setStatusMsg(formatFriendlyError(err, 'Aksi gagal dijalankan.'));
     } finally {
       setLoading(false);
     }
   };
 
   const handleLogout = async () => {
-    if (token) {
-      await fetch(apiUrl('/api/owner/logout'), {
-        method: 'POST',
-        headers: { Authorization: `Bearer ${token}` },
-      }).catch(() => {});
-    }
-    setToken('');
+    await signOut(auth).catch(() => {});
     setDashboard(null);
-    setPassword('');
     setStatusMsg(null);
+    setAuthError(null);
   };
 
   return (
@@ -168,47 +160,50 @@ export function OwnerPanelModal({
           </button>
         </div>
 
-        {!token ? (
-          <form onSubmit={handleAuthSubmit} className="flex flex-col gap-3">
-            {checkingStatus ? (
+        {!isVerifiedOwner ? (
+          <div className="flex flex-col gap-3">
+            {!authReady ? (
               <p className="text-center text-[13px] font-bold text-[#FFD600] py-4">
-                Memeriksa status owner...
+                Memeriksa akun owner...
               </p>
             ) : (
               <>
                 <p className="text-[13px] font-semibold text-white/90 leading-snug">
-                  {needsSetup
-                    ? 'Sandi owner belum diatur di server. Masukkan sandi owner pertamamu untuk mengaktifkan Panel Owner.'
-                    : 'Masukkan sandi owner untuk reset room, pemenang, dan urutan link.'}
+                  Masuk pakai akun Google Owner untuk menghapus room, reset pemenang, dan reset urutan link.
                 </p>
-                <input
-                  type="password"
-                  className="poster-input"
-                  placeholder={needsSetup ? 'Buat sandi owner...' : 'Sandi owner...'}
-                  value={password}
-                  onChange={(e) => setPassword(e.target.value)}
-                  required
-                  autoComplete="off"
-                />
+                <p className="text-[11px] font-semibold text-white/65 leading-snug">
+                  Semua daftar room tersimpan aman di database dan tidak akan hilang saat update/deploy kecuali dihapus Owner.
+                </p>
+                {user && !isVerifiedOwner && (
+                  <div className="px-3 py-2 rounded-xl bg-[#E60012] border-2 border-[#050814] text-center text-[12px] font-bold text-white">
+                    Akun {user.email || 'aktif'} bukan akun Owner.
+                  </div>
+                )}
                 {authError && (
                   <div className="px-3 py-2 rounded-xl bg-[#E60012] border-2 border-[#050814] text-center text-[13px] font-bold text-white">
                     {authError}
                   </div>
                 )}
                 <button
-                  type="submit"
+                  type="button"
                   disabled={loading}
-                  className="btn-chunky btn-chunky-yellow w-full min-h-[48px] text-[16px]"
+                  onClick={handleGoogleLogin}
+                  className="btn-chunky btn-chunky-yellow w-full min-h-[48px] text-[15px]"
                 >
-                  {loading
-                    ? 'MEMPROSES...'
-                    : needsSetup
-                      ? 'SIMPAN SANDI OWNER'
-                      : 'MASUK OWNER'}
+                  {loading ? 'MEMPROSES...' : 'MASUK DENGAN GOOGLE'}
                 </button>
+                {user && !isVerifiedOwner && (
+                  <button
+                    type="button"
+                    onClick={handleLogout}
+                    className="btn-chunky btn-chunky-dark w-full min-h-[40px] text-[12px]"
+                  >
+                    GANTI AKUN GOOGLE
+                  </button>
+                )}
               </>
             )}
-          </form>
+          </div>
         ) : (
           <div className="flex flex-col gap-3">
             {statusMsg && (
@@ -269,7 +264,7 @@ export function OwnerPanelModal({
                 </span>
                 <button
                   type="button"
-                  onClick={() => fetchDashboard(token)}
+                  onClick={() => fetchDashboard()}
                   className="text-[11px] font-bold text-white/80 hover:text-white inline-flex items-center gap-1 bg-transparent border-0 cursor-pointer"
                 >
                   <RefreshCw size={12} /> Muat Ulang
