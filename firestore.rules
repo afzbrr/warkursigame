@@ -167,8 +167,8 @@ service cloud.firestore {
     // ---- Game Rooms (persistent until Owner deletes!) ----
     match /rooms/{roomCode} {
       allow get: if isValidId(roomCode);
-      // Public room directory stores zero PII; safe to list for all players
-      allow list: if resource.data.code is string && resource.data.phase is string;
+      // Public room directory stores zero PII; bounded list allowed for all players
+      allow list: if request.query.limit != null && request.query.limit <= 50;
       allow create: if isValidId(roomCode)
         && isValidRoom(incoming())
         && incoming().code == roomCode
@@ -193,7 +193,7 @@ service cloud.firestore {
       // ---- Players Subcollection ----
       match /players/{playerId} {
         allow get: if isValidId(roomCode) && isValidId(playerId);
-        allow list: if isValidId(roomCode) && resource.data.id is string;
+        allow list: if isValidId(roomCode) && request.query.limit != null && request.query.limit <= 60;
         allow create: if isValidId(roomCode) && isValidId(playerId)
           && isValidPlayer(incoming())
           && incoming().id == playerId
@@ -220,6 +220,7 @@ service cloud.firestore {
       // ---- Device Claims (1 device = 1 name per room) ----
       match /devices/{deviceId} {
         allow get: if isValidId(roomCode) && isValidId(deviceId);
+        allow list: if isValidId(roomCode) && isOwner();
         allow create: if isValidId(roomCode) && isValidId(deviceId)
           && isValidDeviceClaim(incoming())
           && existsAfter(/databases/$(database)/documents/rooms/$(roomCode));
