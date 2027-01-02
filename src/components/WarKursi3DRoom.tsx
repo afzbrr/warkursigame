@@ -904,12 +904,7 @@ export function WarKursi3DRoom({
         }
 
         rig.group.visible = true;
-        if (curLobby) {
-          const statusText = p.readyAudio ? 'SIAP' : 'BELUM SIAP';
-          rig.setLabel(p.name, statusText, p.readyAudio ? '#00C853' : '#E60012', false);
-        } else {
-          rig.setLabel(p.name, null, '#00C853', false);
-        }
+        rig.setLabel(p.name, null, '#00C853', false);
 
         if (!curLobby && !p.alive) {
           const ang = (i / Math.max(1, curPlayers.length)) * Math.PI * 2;
@@ -1214,6 +1209,17 @@ export function WarKursi3DRoom({
               )}
               <button
                 type="button"
+                onClick={onReadyAudio}
+                className={`btn-chunky rounded-lg min-w-[30px] min-h-[30px] px-0 ${
+                  audioReady ? 'btn-chunky-green' : 'btn-chunky-yellow'
+                }`}
+                aria-label={audioReady ? 'Suara aktif' : 'Nyalakan suara'}
+                title={audioReady ? 'Suara aktif' : 'Nyalakan suara'}
+              >
+                <Volume2 size={13} strokeWidth={3} />
+              </button>
+              <button
+                type="button"
                 onClick={onOpenOwner}
                 className="btn-chunky btn-chunky-dark min-w-[30px] min-h-[30px] px-0 rounded-lg"
                 aria-label="Panel Owner"
@@ -1257,15 +1263,6 @@ export function WarKursi3DRoom({
                         <Crown size={11} className="text-[#FFD600] shrink-0" strokeWidth={3} />
                       )}
                     </div>
-                    <span
-                      className={`text-[9px] font-black px-1.5 py-0.5 rounded border border-[#050814] shrink-0 ${
-                        p.readyAudio
-                          ? 'bg-[#00C853] text-[#051C0D]'
-                          : 'bg-[#E60012] text-white'
-                      }`}
-                    >
-                      {p.readyAudio ? 'SIAP' : 'BELUM'}
-                    </span>
                   </div>
                 ))}
               </div>
@@ -1283,40 +1280,24 @@ export function WarKursi3DRoom({
 
           {/* Floating Bottom Controls */}
           <div className="absolute bottom-2.5 inset-x-3 z-30 flex flex-col items-center gap-2 pointer-events-none">
-            {isHost && connectedPlayers.length >= Math.max(2, room.winnerCount + 1) && (
+            {isHost && connectedPlayers.length >= Math.max(2, room.winnerCount + 1) ? (
               <div className="w-full max-w-[340px] flex items-center gap-2 pointer-events-auto">
                 <button
                   type="button"
                   onClick={onStartGame}
-                  className="btn-chunky btn-chunky-red w-full min-h-[46px] text-[18px] px-3 rotate-[0.6deg]"
+                  className="btn-chunky btn-chunky-red w-full min-h-[52px] text-[19px] px-3 rotate-[0.5deg]"
                 >
-                  <Play size={18} strokeWidth={3.5} />
-                  <span>START</span>
+                  <Play size={20} strokeWidth={3.5} />
+                  <span>{room.players.length >= room.maxPlayers ? 'START · ROOM PENUH' : 'START'}</span>
                 </button>
               </div>
-            )}
-
-            {!audioReady ? (
-              <button
-                type="button"
-                onClick={onReadyAudio}
-                className="pointer-events-auto btn-chunky btn-chunky-yellow w-full max-w-[340px] min-h-[52px] text-[14px] leading-tight px-3 rotate-[0.5deg]"
-              >
-                <Volume2 size={19} strokeWidth={3} />
-                <span>{isMonitorHost ? 'NYALAKAN SUARA PEMANTAU' : 'SIAP, NYALAKAN SUARA'}</span>
-              </button>
-            ) : (
-              <button
-                type="button"
-                disabled
-                className="pointer-events-auto btn-chunky btn-chunky-green w-full max-w-[340px] min-h-[46px] text-[12px] px-3 opacity-100 disabled:opacity-100 disabled:filter-none"
-              >
-                <Check size={17} strokeWidth={3.5} />
-                <span>
-                  {isMonitorHost ? 'MODE PEMANTAU · SUARA AKTIF' : 'SUDAH SIAP, NUNGGU PEMAIN LAIN'}
-                </span>
-              </button>
-            )}
+            ) : connectedPlayers.length >= Math.max(2, room.winnerCount + 1) ? (
+              <div className="sticker-tag bg-[#081D52]/95 text-[#FFD600] w-full max-w-[340px] min-h-[44px] rounded-xl text-[12px] px-3 text-center">
+                {room.players.length >= room.maxPlayers
+                  ? 'Room penuh · menunggu host mulai game'
+                  : 'Menunggu host memulai game...'}
+              </div>
+            ) : null}
 
             <div className="w-full flex items-center justify-between px-1">
               <span className="text-[10px] font-bold text-white/95 text-outline-dark tabular-nums">

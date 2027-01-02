@@ -270,7 +270,7 @@ export function HomeScreen({
             {
               num: '2',
               cls: 'bg-[#00C853] text-[#051C0D]',
-              text: 'Semua pemain pencet SIAP, NYALAKAN SUARA biar musik jalan bareng di semua HP.',
+              text: 'Setelah pemain cukup atau room penuh, host tinggal pencet START untuk langsung main!',
             },
             {
               num: '3',

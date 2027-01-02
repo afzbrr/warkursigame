@@ -333,14 +333,13 @@ export default function App() {
       transitionInFlightRef.current = '';
       const minPlayers = getMinPlayersToStart(room.winnerCount);
       const connected = room.players.filter((p) => p.connected);
-      const allReady = connected.every((p) => p.readyAudio);
-      if (connected.length >= minPlayers && allReady && room.regEndsAt > 0) {
+      if (connected.length >= minPlayers && room.regEndsAt > 0) {
         const key = `${code}-${room.regEndsAt}-${connected.length}`;
         const msUntilAutoStart = Math.max(200, room.regEndsAt - now);
         phaseTimerRef.current = window.setTimeout(() => {
           if (lobbyAutoStartAttemptedRef.current === key) return;
           lobbyAutoStartAttemptedRef.current = key;
-          hostStartMatch(code, false).catch(() => {});
+          hostStartMatch(code, true).catch(() => {});
         }, msUntilAutoStart);
       }
       return;
