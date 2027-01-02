@@ -57,7 +57,9 @@ export default function App() {
   const unsubRoomRef = useRef<(() => void) | null>(null);
   const stopAudioTimerRef = useRef<number | null>(null);
   const phaseTimerRef = useRef<number | null>(null);
+  const retryTimerRef = useRef<number | null>(null);
   const transitionInFlightRef = useRef<string>('');
+  const transitionRetryCountRef = useRef<Map<string, number>>(new Map());
   const lobbyAutoStartAttemptedRef = useRef<string>('');
   const prevPhaseRef = useRef<RoomPhase | null>(null);
   const prevTakenChairIdsRef = useRef<Map<number, string | null>>(new Map());
@@ -95,7 +97,12 @@ export default function App() {
       clearTimeout(phaseTimerRef.current);
       phaseTimerRef.current = null;
     }
+    if (retryTimerRef.current !== null) {
+      clearTimeout(retryTimerRef.current);
+      retryTimerRef.current = null;
+    }
     transitionInFlightRef.current = '';
+    transitionRetryCountRef.current.clear();
     lobbyAutoStartAttemptedRef.current = '';
     seatLockRef.current = null;
     prevTakenChairIdsRef.current = new Map();
@@ -300,11 +307,26 @@ export default function App() {
     const runTransitionOnce = (key: string, fn: () => Promise<unknown>) => {
       if (transitionInFlightRef.current === key) return;
       transitionInFlightRef.current = key;
-      fn().catch(() => {
-        if (transitionInFlightRef.current === key) {
-          transitionInFlightRef.current = '';
-        }
-      });
+      fn()
+        .then(() => {
+          transitionRetryCountRef.current.delete(key);
+        })
+        .catch(() => {
+          if (transitionInFlightRef.current === key) {
+            transitionInFlightRef.current = '';
+          }
+          const retries = transitionRetryCountRef.current.get(key) ?? 0;
+          if (retries < 4 && activeRoomCodeRef.current === code) {
+            transitionRetryCountRef.current.set(key, retries + 1);
+            if (retryTimerRef.current !== null) clearTimeout(retryTimerRef.current);
+            retryTimerRef.current = window.setTimeout(() => {
+              retryTimerRef.current = null;
+              if (activeRoomCodeRef.current === code) {
+                runTransitionOnce(key, fn);
+              }
+            }, 900 + retries * 400);
+          }
+        });
     };
 
     if (room.phase === 'LOBBY' || room.phase === 'WAITING_READY') {
@@ -376,6 +398,7 @@ export default function App() {
       if (unsubRoomRef.current) unsubRoomRef.current();
       if (stopAudioTimerRef.current !== null) clearTimeout(stopAudioTimerRef.current);
       if (phaseTimerRef.current !== null) clearTimeout(phaseTimerRef.current);
+      if (retryTimerRef.current !== null) clearTimeout(retryTimerRef.current);
     };
   }, []);
 

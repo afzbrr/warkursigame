@@ -40,6 +40,9 @@ const ROUND_INTRO_MS = 2200;
 const GRAB_DEADLINE_MS = 5500;
 const ROUND_RESULT_MS = 2400;
 
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
 
 function makeId(prefix = ''): string {
   const rand =
@@ -59,22 +62,32 @@ function sanitizeText(raw: unknown, maxLen: number): string {
 }
 
 function sanitizeTrack(raw: MusicTrack): MusicTrack {
+  const safeArt =
+    typeof raw.artworkUrl === 'string' &&
+    raw.artworkUrl.startsWith('https://') &&
+    raw.artworkUrl.length <= 500
+      ? raw.artworkUrl
+      : '';
+  const safePreview =
+    typeof raw.previewUrl === 'string' &&
+    raw.previewUrl.startsWith('https://') &&
+    raw.previewUrl.length <= 500
+      ? raw.previewUrl
+      : '';
   return {
     trackId: sanitizeText(raw.trackId, 80) || makeId('trk'),
     trackName: sanitizeText(raw.trackName, 140) || 'Lagu',
     artistName: sanitizeText(raw.artistName, 140) || 'Artis',
-    artworkUrl: typeof raw.artworkUrl === 'string' && raw.artworkUrl.startsWith('https://')
-      ? raw.artworkUrl.slice(0, 500)
-      : '',
-    previewUrl: typeof raw.previewUrl === 'string' && raw.previewUrl.startsWith('https://')
-      ? raw.previewUrl.slice(0, 500)
-      : '',
-    durationMs: typeof raw.durationMs === 'number' && Number.isFinite(raw.durationMs)
-      ? Math.max(0, Math.min(3600000, Math.round(raw.durationMs)))
-      : 30000,
-    previewDurationSec: typeof raw.previewDurationSec === 'number' && Number.isFinite(raw.previewDurationSec)
-      ? Math.max(5, Math.min(120, raw.previewDurationSec))
-      : 29.8,
+    artworkUrl: safeArt,
+    previewUrl: safePreview,
+    durationMs:
+      typeof raw.durationMs === 'number' && Number.isFinite(raw.durationMs)
+        ? Math.max(0, Math.min(3600000, Math.round(raw.durationMs)))
+        : 30000,
+    previewDurationSec:
+      typeof raw.previewDurationSec === 'number' && Number.isFinite(raw.previewDurationSec)
+        ? Math.max(5, Math.min(120, raw.previewDurationSec))
+        : 29.8,
   };
 }
 
@@ -201,27 +214,92 @@ export function subscribePublicRooms(
 }
 
 // =========================================================================
-// CREATE ROOM (ATOMIC SEQUENTIAL LINK warkursigame01, 02, ...)
+// CREATE ROOM (ATOMIC SEQUENTIAL LINK warkursigame01, 02, ... + SAFE FALLBACK)
 // =========================================================================
-async function allocateNextRoomCode(): Promise<string> {
-  const metaRef = doc(db, 'meta', 'state');
-  for (let attempt = 0; attempt < 5; attempt++) {
-    const nextNum = await runTransaction(db, async (tx) => {
-      const snap = await tx.get(metaRef);
-      if (!snap.exists()) {
-        tx.set(metaRef, { nextLinkNumber: 2 });
-        return 1;
-      }
-      const curr = Number((snap.data() as { nextLinkNumber?: number }).nextLinkNumber || 1);
-      const safeCurr = Number.isInteger(curr) && curr >= 1 ? curr : 1;
-      tx.update(metaRef, { nextLinkNumber: safeCurr + 1 });
-      return safeCurr;
-    });
-    const code = formatRoomSlug(nextNum);
-    const existing = await getDoc(doc(db, 'rooms', code));
-    if (!existing.exists()) return code;
+async function findUnusedFallbackCode(): Promise<string> {
+  for (let i = 0; i < 6; i++) {
+    const suffix = `${Date.now().toString().slice(-5)}${Math.floor(10 + Math.random() * 89)}`;
+    const candidate = `warkursigame${suffix}`;
+    try {
+      const existing = await getDoc(doc(db, 'rooms', candidate));
+      if (!existing.exists()) return candidate;
+    } catch {
+      return candidate;
+    }
   }
-  return `warkursigame${Date.now().toString().slice(-6)}`;
+  return `warkursigame${Date.now().toString().slice(-6)}${Math.floor(100 + Math.random() * 899)}`;
+}
+
+function parseSequentialRoomNumber(code: string): number | null {
+  const m = code.match(/^warkursigame(\d+)$/i);
+  if (!m) return null;
+  const num = Number(m[1]);
+  // Ignore high-digit timestamp fallback slugs so they never jump the sequential counter
+  if (!Number.isInteger(num) || num < 1 || num >= 100000) return null;
+  return num;
+}
+
+async function allocateNextRoomCode(opts?: { skipPrevCheck?: boolean }): Promise<string> {
+  const metaRef = doc(db, 'meta', 'state');
+  for (let attempt = 0; attempt < 4; attempt++) {
+    try {
+      const result = await runTransaction(
+        db,
+        async (tx) => {
+          const snap = await tx.get(metaRef);
+          if (!snap.exists()) {
+            tx.set(metaRef, { nextLinkNumber: 2 });
+            return { num: 1, reusedGap: false };
+          }
+          const rawCurr = Number((snap.data() as { nextLinkNumber?: number }).nextLinkNumber || 1);
+          const safeCurr =
+            Number.isInteger(rawCurr) && rawCurr >= 1 && rawCurr < 999999 ? rawCurr : 1;
+          if (rawCurr >= 999999) {
+            throw new Error('META_COUNTER_FULL');
+          }
+
+          // If the immediately preceding room slot was deleted earlier (e.g. 35 deleted, counter at 36),
+          // reuse that missing slot first without jumping forward to 36!
+          if (!opts?.skipPrevCheck && safeCurr > 1) {
+            const prevCode = formatRoomSlug(safeCurr - 1);
+            const prevSnap = await tx.get(doc(db, 'rooms', prevCode));
+            if (!prevSnap.exists()) {
+              return { num: safeCurr - 1, reusedGap: true };
+            }
+          }
+
+          tx.update(metaRef, { nextLinkNumber: safeCurr + 1 });
+          return { num: safeCurr, reusedGap: false };
+        },
+        { maxAttempts: 4 }
+      );
+      const code = formatRoomSlug(result.num);
+      if (result.reusedGap) {
+        return code;
+      }
+      try {
+        const existing = await getDoc(doc(db, 'rooms', code));
+        if (!existing.exists()) return code;
+      } catch {
+        // Proceed with the allocated slug if existence check briefly fails
+        return code;
+      }
+    } catch (err) {
+      const errCode =
+        err && typeof err === 'object' && 'code' in err ? String((err as { code?: unknown }).code) : '';
+      console.warn(`allocateNextRoomCode attempt ${attempt + 1} failed [${errCode}]:`, err);
+      // If counter is full or blocked by contention/permission, use guaranteed-unique fallback slug
+      if (
+        (err instanceof Error && err.message === 'META_COUNTER_FULL') ||
+        errCode === 'permission-denied' ||
+        attempt >= 2
+      ) {
+        break;
+      }
+      await sleep(80 * (attempt + 1) + Math.floor(Math.random() * 90));
+    }
+  }
+  return findUnusedFallbackCode();
 }
 
 export async function createRoomInFirestore(params: {
@@ -254,93 +332,104 @@ export async function createRoomInFirestore(params: {
   const track = sanitizeTrack(params.track);
   const cleanDeviceId = params.deviceId.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 80) || makeId('dev');
 
-  let code = '';
-  try {
-    code = await allocateNextRoomCode();
-  } catch (err) {
-    handleFirestoreError(err, OperationType.WRITE, 'meta/state');
-  }
-
   const now = Date.now();
   const hostId = makeId(isFriendMode ? 'p' : 'host');
+  let lastErr: unknown = null;
 
-  const roomDoc: RoomDoc = {
-    code,
-    roomName,
-    hostId,
-    hostName,
-    maxPlayers,
-    winnerCount,
-    effectiveWinnerCount: winnerCount,
-    prizes,
-    regDurationMin,
-    regEndsAt: now + regDurationMin * 60_000,
-    registrationClosed: false,
-    track,
-    phase: 'LOBBY',
-    round: 1,
-    isWinnerZone: false,
-    chairs: [],
-    playerCount: isFriendMode ? 1 : 0,
-    musicStartAt: null,
-    musicStopAt: null,
-    trackOffsetSec: 0,
-    grabDeadlineAt: null,
-    roundIntroEndsAt: null,
-    roundResultEndsAt: null,
-    lastEliminatedIds: [],
-    lastEliminatedNames: [],
-    lastEventMessage: isFriendMode
-      ? 'Room siap! Ajak teman-temanmu masuk!'
-      : 'Room siap! Bagikan link ke peserta!',
-    createdAt: now,
-    updatedAt: now,
-  };
+  for (let attempt = 0; attempt < 3; attempt++) {
+    const code =
+      attempt === 0
+        ? await allocateNextRoomCode()
+        : attempt === 1
+          ? await allocateNextRoomCode({ skipPrevCheck: true })
+          : await findUnusedFallbackCode();
 
-  if (isFriendMode) {
-    const colorPick = PLAYER_COLORS[0];
-    const hostPlayer: PlayerState = {
-      id: hostId,
-      name: hostName,
-      color: colorPick.body,
-      accentColor: colorPick.accent,
-      isHost: true,
-      isBot: false,
-      connected: true,
-      readyAudio: false,
-      alive: true,
-      chairIndex: null,
-      eliminatedRound: null,
-      winnerRank: null,
-      joinedAt: now,
-      orbitAngleOffset: 0,
+    const roomDoc: RoomDoc = {
+      code,
+      roomName,
+      hostId,
+      hostName,
+      maxPlayers,
+      winnerCount,
+      effectiveWinnerCount: winnerCount,
+      prizes,
+      regDurationMin,
+      regEndsAt: now + regDurationMin * 60_000,
+      registrationClosed: false,
+      track,
+      phase: 'LOBBY',
+      round: 1,
+      isWinnerZone: false,
+      chairs: [],
+      playerCount: isFriendMode ? 1 : 0,
+      musicStartAt: null,
+      musicStopAt: null,
+      trackOffsetSec: 0,
+      grabDeadlineAt: null,
+      roundIntroEndsAt: null,
+      roundResultEndsAt: null,
+      lastEliminatedIds: [],
+      lastEliminatedNames: [],
+      lastEventMessage: isFriendMode
+        ? 'Room siap! Ajak teman-temanmu masuk!'
+        : 'Room siap! Bagikan link ke peserta!',
+      createdAt: now + attempt,
+      updatedAt: now + attempt,
     };
 
     try {
-      const batch = writeBatch(db);
-      batch.set(doc(db, 'rooms', code), roomDoc);
-      batch.set(doc(db, 'rooms', code, 'players', hostId), hostPlayer);
-      batch.set(doc(db, 'rooms', code, 'devices', cleanDeviceId), {
-        playerId: hostId,
-        playerName: hostName,
-        claimedAt: now,
-      });
-      await batch.commit();
+      if (isFriendMode) {
+        const colorPick = PLAYER_COLORS[0];
+        const hostPlayer: PlayerState = {
+          id: hostId,
+          name: hostName,
+          color: colorPick.body,
+          accentColor: colorPick.accent,
+          isHost: true,
+          isBot: false,
+          connected: true,
+          readyAudio: false,
+          alive: true,
+          chairIndex: null,
+          eliminatedRound: null,
+          winnerRank: null,
+          joinedAt: now + attempt,
+          orbitAngleOffset: 0,
+        };
+
+        const batch = writeBatch(db);
+        batch.set(doc(db, 'rooms', code), roomDoc);
+        batch.set(doc(db, 'rooms', code, 'players', hostId), hostPlayer);
+        batch.set(doc(db, 'rooms', code, 'devices', cleanDeviceId), {
+          playerId: hostId,
+          playerName: hostName,
+          claimedAt: now + attempt,
+        });
+        await batch.commit();
+        return { room: toRoomState(roomDoc, [hostPlayer]), playerId: hostId };
+      }
+
+      await setDoc(doc(db, 'rooms', code), roomDoc);
+      // PRIZE mode: room creator is monitor-only host (NOT added to players/devices, never plays)
+      return { room: toRoomState(roomDoc, []), playerId: hostId };
     } catch (err) {
-      handleFirestoreError(err, OperationType.CREATE, `rooms/${code}`);
+      lastErr = err;
+      const errCode =
+        err && typeof err === 'object' && 'code' in err ? String((err as { code?: unknown }).code) : '';
+      console.warn(`createRoomInFirestore attempt ${attempt + 1} failed [${errCode}]:`, err);
+      const shouldRetry =
+        attempt < 2 &&
+        (isRetryableFirestoreError(err) ||
+          errCode === 'already-exists' ||
+          errCode === 'permission-denied');
+      if (!shouldRetry) {
+        handleFirestoreError(err, OperationType.CREATE, `rooms/${code}`);
+      }
+      await sleep(120 * (attempt + 1) + Math.floor(Math.random() * 100));
     }
-
-    return { room: toRoomState(roomDoc, [hostPlayer]), playerId: hostId };
   }
 
-  try {
-    await setDoc(doc(db, 'rooms', code), roomDoc);
-  } catch (err) {
-    handleFirestoreError(err, OperationType.CREATE, `rooms/${code}`);
-  }
-
-  // PRIZE mode: room creator is monitor-only host (NOT added to players/devices, never plays)
-  return { room: toRoomState(roomDoc, []), playerId: hostId };
+  handleFirestoreError(lastErr, OperationType.CREATE, 'rooms');
 }
 
 // =========================================================================
@@ -504,22 +593,29 @@ export async function joinRoomInFirestore(params: {
     orbitAngleOffset: existingPlayers.length * 0.5,
   };
 
-  try {
-    const batch = writeBatch(db);
-    batch.set(doc(db, 'rooms', code, 'players', playerId), newPlayer);
-    batch.set(deviceRef, {
-      playerId,
-      playerName: finalName,
-      claimedAt: now,
-    });
-    batch.update(roomRef, {
-      playerCount: increment(1),
-      lastEventMessage: `${finalName} baru masuk ruangan!`,
-      updatedAt: now,
-    });
-    await batch.commit();
-  } catch (err) {
-    handleFirestoreError(err, OperationType.WRITE, `rooms/${code}/players/${playerId}`);
+  for (let attempt = 0; attempt < 3; attempt++) {
+    try {
+      const batch = writeBatch(db);
+      batch.set(doc(db, 'rooms', code, 'players', playerId), newPlayer);
+      batch.set(deviceRef, {
+        playerId,
+        playerName: finalName,
+        claimedAt: now + attempt,
+      });
+      batch.update(roomRef, {
+        playerCount: increment(1),
+        lastEventMessage: `${finalName} baru masuk ruangan!`,
+        updatedAt: now + attempt,
+      });
+      await batch.commit();
+      break;
+    } catch (err) {
+      if (attempt < 2 && isRetryableFirestoreError(err)) {
+        await sleep(90 * (attempt + 1) + Math.floor(Math.random() * 80));
+        continue;
+      }
+      handleFirestoreError(err, OperationType.WRITE, `rooms/${code}/players/${playerId}`);
+    }
   }
 
   const nextRoomDoc: RoomDoc = {
@@ -1122,9 +1218,25 @@ export async function fetchOwnerDashboardFromFirestore(): Promise<OwnerDashboard
       getDocs(query(collection(db, 'winnerHistory'), orderBy('finishedAt', 'desc'), limit(50))),
     ]);
 
-    const nextLinkNumber = metaSnap.exists()
+    const storedNextLinkNumber = metaSnap.exists()
       ? Number((metaSnap.data() as { nextLinkNumber?: number }).nextLinkNumber || 1)
       : 1;
+    let nextLinkNumber =
+      Number.isInteger(storedNextLinkNumber) && storedNextLinkNumber >= 1
+        ? storedNextLinkNumber
+        : 1;
+
+    // Preview matches actual allocation: if the immediately preceding slot was deleted earlier, show it!
+    if (nextLinkNumber > 1 && roomsSnap.size < 50) {
+      const existingNums = new Set(
+        roomsSnap.docs
+          .map((d) => parseSequentialRoomNumber(d.id))
+          .filter((n): n is number => n !== null)
+      );
+      if (!existingNums.has(nextLinkNumber - 1)) {
+        nextLinkNumber = nextLinkNumber - 1;
+      }
+    }
 
     const rooms: OwnerRoomSummary[] = roomsSnap.docs.map((d) => {
       const r = d.data() as RoomDoc;
@@ -1160,7 +1272,12 @@ export async function fetchOwnerDashboardFromFirestore(): Promise<OwnerDashboard
 
 export async function ownerDeleteRoom(code: string, ownerProof: string): Promise<void> {
   try {
-    const playersSnap = await getDocs(query(collection(db, 'rooms', code, 'players'), limit(60)));
+    const [playersSnap, metaSnap, allRoomsSnap] = await Promise.all([
+      getDocs(query(collection(db, 'rooms', code, 'players'), limit(60))),
+      getDoc(doc(db, 'meta', 'state')),
+      getDocs(query(collection(db, 'rooms'), limit(50))),
+    ]);
+
     const batch = writeBatch(db);
     batch.set(doc(db, 'meta', 'ownerUnlock'), {
       proof: ownerProof,
@@ -1168,6 +1285,30 @@ export async function ownerDeleteRoom(code: string, ownerProof: string): Promise
     });
     for (const p of playersSnap.docs) batch.delete(p.ref);
     batch.delete(doc(db, 'rooms', code));
+
+    // Rewind sequential room link counter so the next room continues right after the previous room
+    // (e.g. room 34 exists, room 35 deleted -> nextLinkNumber becomes 35 instead of jumping to 36).
+    if (metaSnap.exists()) {
+      const currNext = Number((metaSnap.data() as { nextLinkNumber?: number }).nextLinkNumber || 1);
+      const deletedNum = parseSequentialRoomNumber(code);
+      if (allRoomsSnap.size < 50) {
+        let maxRemaining = 0;
+        for (const d of allRoomsSnap.docs) {
+          if (d.id === code) continue;
+          const num = parseSequentialRoomNumber(d.id);
+          if (num !== null && num > maxRemaining) {
+            maxRemaining = num;
+          }
+        }
+        const targetNext = Math.max(1, maxRemaining + 1);
+        if (targetNext !== currNext) {
+          batch.set(doc(db, 'meta', 'state'), { nextLinkNumber: targetNext });
+        }
+      } else if (deletedNum !== null && deletedNum === currNext - 1) {
+        batch.set(doc(db, 'meta', 'state'), { nextLinkNumber: Math.max(1, deletedNum) });
+      }
+    }
+
     await batch.commit();
   } catch (err) {
     handleFirestoreError(err, OperationType.DELETE, `rooms/${code}`);
@@ -1178,6 +1319,10 @@ export async function ownerResetAllRooms(ownerProof: string): Promise<number> {
   const snap = await getDocs(query(collection(db, 'rooms'), limit(50)));
   for (const d of snap.docs) {
     await ownerDeleteRoom(d.id, ownerProof);
+  }
+  const remainingSnap = await getDocs(query(collection(db, 'rooms'), limit(1)));
+  if (remainingSnap.empty) {
+    await ownerResetLinks(ownerProof);
   }
   return snap.size;
 }

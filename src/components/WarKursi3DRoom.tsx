@@ -17,7 +17,7 @@ import {
 import { PUBLIC_APP_URL, type RoomState } from '../shared/types.ts';
 import {
   buildChair3D,
-  buildPlayerMarker3D,
+  buildStickman3D,
   createContactShadowTexture,
   createNeonSignTexture,
   createStageFloorTexture,
@@ -25,10 +25,52 @@ import {
   detectSoftwareWebGL,
   ScoreboardTextureManager,
   type ChairRig,
-  type PlayerMarkerRig,
+  type StickmanRig,
 } from '../three/studioSceneHelpers.ts';
 import { ConfettiBurst, CreatorSticker, formatCountdown } from './GameAssets.tsx';
 import { WinnerOverlay } from './WinnerOverlay.tsx';
+
+function applyStickmanPose(
+  rig: StickmanRig,
+  pose: 'idle' | 'dance' | 'sit' | 'eliminated',
+  elapsed: number
+): void {
+  const t = elapsed + rig.phaseOffset;
+  if (pose === 'sit') {
+    rig.setEliminated(false);
+    rig.bodyGroup.position.y = -0.14;
+    rig.leftLeg.rotation.x = -Math.PI * 0.45;
+    rig.rightLeg.rotation.x = -Math.PI * 0.45;
+    rig.leftArm.rotation.x = -0.35 + Math.sin(t * 2.6) * 0.08;
+    rig.rightArm.rotation.x = -0.35 + Math.sin(t * 2.6 + Math.PI) * 0.08;
+    rig.headGroup.rotation.z = Math.sin(t * 2.1) * 0.06;
+  } else if (pose === 'dance') {
+    rig.setEliminated(false);
+    const step = Math.sin(t * 9.0);
+    rig.bodyGroup.position.y = Math.abs(step) * 0.12;
+    rig.leftLeg.rotation.x = step * 0.52;
+    rig.rightLeg.rotation.x = -step * 0.52;
+    rig.leftArm.rotation.x = -step * 0.65;
+    rig.rightArm.rotation.x = step * 0.65;
+    rig.headGroup.rotation.z = Math.sin(t * 4.5) * 0.09;
+  } else if (pose === 'eliminated') {
+    rig.setEliminated(true);
+    rig.bodyGroup.position.y = 0;
+    rig.leftLeg.rotation.x = 0;
+    rig.rightLeg.rotation.x = 0;
+    rig.leftArm.rotation.x = 0.2;
+    rig.rightArm.rotation.x = 0.2;
+    rig.headGroup.rotation.z = 0.15;
+  } else {
+    rig.setEliminated(false);
+    rig.bodyGroup.position.y = Math.sin(t * 3.0) * 0.03;
+    rig.leftLeg.rotation.x = 0;
+    rig.rightLeg.rotation.x = 0;
+    rig.leftArm.rotation.x = Math.sin(t * 2.2) * 0.12;
+    rig.rightArm.rotation.x = -Math.sin(t * 2.2) * 0.12;
+    rig.headGroup.rotation.z = Math.sin(t * 1.6) * 0.04;
+  }
+}
 
 // Pre-allocated math helpers (zero GC inside animation loop)
 const _camTargetPos = new THREE.Vector3();
@@ -418,7 +460,7 @@ export function WarKursi3DRoom({
     let chairRigs: ChairRig[] = [];
     let chairHitProxies: THREE.Mesh[] = [];
     let activeChairCount = 0;
-    const markerRigs = new Map<string, PlayerMarkerRig>();
+    const markerRigs = new Map<string, StickmanRig>();
 
     // Cached references updated ONLY when room/players/chairs change (zero GC inside 60fps loop!)
     let lastPlayersRef: RoomState['players'] | null = null;
@@ -471,9 +513,12 @@ export function WarKursi3DRoom({
       }
       for (let i = 0; i < players.length; i++) {
         const p = players[i];
-        if (p.id === curSelfId) continue; // First-person POV: NEVER render self marker/body!
+        if (p.id === curSelfId) continue; // First-person POV: NEVER render self body!
         if (!markerRigs.has(p.id)) {
-          const rig = buildPlayerMarker3D(p.color, i * 1.15);
+          const bodyHex = p.color && p.color.startsWith('#') ? p.color : '#00C2FF';
+          const accentHex =
+            p.accentColor && p.accentColor.startsWith('#') ? p.accentColor : '#0073B3';
+          const rig = buildStickman3D(bodyHex, accentHex, shadowTex, i * 1.15);
           markersContainer.add(rig.group);
           markerRigs.set(p.id, rig);
         }
@@ -777,10 +822,12 @@ export function WarKursi3DRoom({
 
         if (isTaken) {
           cRig.setState('blue');
-          cRig.setOwner(
-            chairData?.takenByName || selfPlayerObj?.name || 'PEMAIN',
-            takenById === curSelfId
-          );
+          // Keep backrest owner tag for self chair (where avatar is hidden in POV); other seated avatars show their own name tag above head!
+          if (takenById === curSelfId) {
+            cRig.setOwner(chairData?.takenByName || selfPlayerObj?.name || 'KAMU', true);
+          } else {
+            cRig.setOwner(null, false);
+          }
           cRig.group.scale.setScalar(THREE.MathUtils.damp(cRig.group.scale.x, 1.0, 12, dt));
         } else if (curGrab) {
           cRig.setState('yellow');
@@ -818,9 +865,29 @@ export function WarKursi3DRoom({
           continue;
         }
 
-        const sittingOnChair = !curLobby && p.alive && p.chairIndex !== null;
-        if (sittingOnChair) {
-          rig.group.visible = false;
+        const sittingChairIdx = !curLobby && p.alive ? p.chairIndex : null;
+        if (sittingChairIdx !== null && chairRigs[sittingChairIdx]?.group.visible) {
+          // Seat the player's actual 3D avatar right on top of their blue chair!
+          const ch = chairRigs[sittingChairIdx].group;
+          const outX = Math.sin(ch.rotation.y);
+          const outZ = Math.cos(ch.rotation.y);
+          rig.group.visible = true;
+          rig.group.position.x = THREE.MathUtils.damp(
+            rig.group.position.x,
+            ch.position.x + outX * 0.08,
+            14,
+            dt
+          );
+          rig.group.position.z = THREE.MathUtils.damp(
+            rig.group.position.z,
+            ch.position.z + outZ * 0.08,
+            14,
+            dt
+          );
+          rig.group.position.y = 0;
+          rig.group.rotation.y = ch.rotation.y;
+          applyStickmanPose(rig, 'sit', elapsed);
+          rig.setLabel(p.name, 'AMAN', '#00C853', false);
           continue;
         }
 
@@ -828,17 +895,19 @@ export function WarKursi3DRoom({
         if (curLobby) {
           const statusText = p.readyAudio ? 'SIAP' : 'BELUM SIAP';
           rig.setLabel(p.name, statusText, p.readyAudio ? '#00C853' : '#E60012', false);
-          rig.setOpacity(1.0);
         } else {
           rig.setLabel(p.name, null, '#00C853', false);
-          rig.setOpacity(p.alive ? 1.0 : 0.45);
         }
 
         if (!curLobby && !p.alive) {
           const ang = (i / Math.max(1, curPlayers.length)) * Math.PI * 2;
-          rig.group.position.x = THREE.MathUtils.damp(rig.group.position.x, Math.cos(ang) * 3.85, 6, dt);
-          rig.group.position.z = THREE.MathUtils.damp(rig.group.position.z, Math.sin(ang) * 3.85, 6, dt);
+          const tx = Math.cos(ang) * 3.85;
+          const tz = Math.sin(ang) * 3.85;
+          rig.group.position.x = THREE.MathUtils.damp(rig.group.position.x, tx, 6, dt);
+          rig.group.position.z = THREE.MathUtils.damp(rig.group.position.z, tz, 6, dt);
           rig.group.position.y = -0.24;
+          rig.group.rotation.y = Math.atan2(-tx, -tz);
+          applyStickmanPose(rig, 'eliminated', elapsed);
         } else {
           const slotIdx = curLobby ? i : myAliveIdx;
           const ang =
@@ -851,10 +920,15 @@ export function WarKursi3DRoom({
           rig.group.position.z = THREE.MathUtils.damp(rig.group.position.z, targetZ, curMusic ? 12 : 8, dt);
           rig.group.position.y = 0;
 
-          const pulse = 1.0 + Math.sin(elapsed * (curMusic ? 7.5 : 3.2) + rig.phaseOffset) * 0.1;
-          rig.ringMesh.scale.setScalar(pulse);
-          rig.labelSprite.position.y =
-            1.32 + Math.sin(elapsed * (curMusic ? 6.5 : 2.6) + rig.phaseOffset) * 0.08;
+          if (curMusic) {
+            // Face forward along circular dance orbit!
+            rig.group.rotation.y = Math.atan2(-Math.sin(ang), Math.cos(ang));
+            applyStickmanPose(rig, 'dance', elapsed);
+          } else {
+            // Face center chairs in lobby / grab phase
+            rig.group.rotation.y = Math.atan2(-rig.group.position.x, -rig.group.position.z);
+            applyStickmanPose(rig, 'idle', elapsed);
+          }
         }
       }
 

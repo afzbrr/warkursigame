@@ -17,10 +17,12 @@ export function HomeScreen({
 }) {
   const [rooms, setRooms] = useState<PublicRoomListItem[]>([]);
   const [loadingRooms, setLoadingRooms] = useState(true);
+  const [roomsError, setRoomsError] = useState<string | null>(null);
   const [subKey, setSubKey] = useState(0);
 
   const loadRooms = useCallback(() => {
     setLoadingRooms(true);
+    setRoomsError(null);
     setSubKey((k) => k + 1);
   }, []);
 
@@ -28,10 +30,12 @@ export function HomeScreen({
     const unsub = subscribePublicRooms(
       (list) => {
         setRooms(list);
+        setRoomsError(null);
         setLoadingRooms(false);
       },
       () => {
         setLoadingRooms(false);
+        setRoomsError('Koneksi ke daftar room terganggu. Pencet tombol segarkan.');
       }
     );
     return () => unsub();
@@ -175,6 +179,19 @@ export function HomeScreen({
           <span>MASUK ROOM</span>
         </button>
       </div>
+
+      {roomsError && (
+        <div className="mt-3 z-20 flex items-center justify-between gap-2 px-3 py-2 rounded-xl bg-[#E60012] border-2 border-[#050814] shadow-[0_3px_0_#050814] text-[11px] font-bold text-white shrink-0">
+          <span>{roomsError}</span>
+          <button
+            type="button"
+            onClick={loadRooms}
+            className="btn-chunky btn-chunky-yellow px-2 min-h-[28px] text-[10px] rounded-lg shrink-0"
+          >
+            COBA LAGI
+          </button>
+        </div>
+      )}
 
       {/* Separate Room Lists: ROOM BERHADIAH & ROOM SAMA TEMEN */}
       <div className="flex flex-col gap-3 mt-4 z-20 shrink-0">

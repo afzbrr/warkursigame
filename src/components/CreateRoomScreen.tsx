@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
   ArrowLeft,
   Search,
@@ -43,6 +43,7 @@ export function CreateRoomScreen({
   const [selectedTrack, setSelectedTrack] = useState<MusicTrack | null>(null);
 
   const [submitting, setSubmitting] = useState(false);
+  const submittingRef = useRef(false);
   const [formError, setFormError] = useState<string | null>(null);
 
   // Keep prizes array aligned with winnerCount
@@ -281,6 +282,8 @@ export function CreateRoomScreen({
     gameAudio.unlock(selectedTrack.previewUrl);
     gameAudio.playContinuousLoop(selectedTrack.previewUrl);
 
+    if (submittingRef.current) return;
+    submittingRef.current = true;
     setSubmitting(true);
     try {
       const { room, playerId } = await createRoomInFirestore({
@@ -302,14 +305,22 @@ export function CreateRoomScreen({
       onRoomCreated(room, playerId);
     } catch (err) {
       const rawMsg = (err as Error).message || '';
-      if (rawMsg.startsWith('{') && rawMsg.includes('permission-denied')) {
-        setFormError('Izin database ditolak. Coba muat ulang halaman ya!');
+      const lower = rawMsg.toLowerCase();
+      if (lower.includes('resource-exhausted') || lower.includes('quota')) {
+        setFormError('Server sedang penuh (kuota sibuk). Tunggu sebentar lalu coba lagi ya!');
+      } else if (lower.includes('unavailable') || lower.includes('offline') || lower.includes('network')) {
+        setFormError('Koneksi internet terputus. Cek sinyal lalu coba lagi ya!');
+      } else if (lower.includes('aborted') || lower.includes('deadline-exceeded')) {
+        setFormError('Server sedang ramai. Pencet GAS BUAT ROOM sekali lagi ya!');
+      } else if (rawMsg.startsWith('{') && lower.includes('permission-denied')) {
+        setFormError('Gagal menyimpan karena izin database menolak data room. Coba muat ulang halaman ya!');
       } else if (rawMsg.startsWith('{')) {
         setFormError('Gagal menyimpan room ke database. Coba lagi ya!');
       } else {
         setFormError(rawMsg || 'Gagal membuat room. Coba lagi ya!');
       }
     } finally {
+      submittingRef.current = false;
       setSubmitting(false);
     }
   };

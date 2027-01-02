@@ -76,6 +76,7 @@ export function OwnerPanelModal({
     try {
       const verifiedProof = await verifyOwnerPasscode(password);
       setOwnerProof(verifiedProof);
+      onActionFeedback?.('Mode Owner aktif!');
       setPassword('');
     } catch (err) {
       setAuthError(formatFriendlyError(err, 'Sandi owner salah!'));

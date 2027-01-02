@@ -246,8 +246,11 @@ service cloud.firestore {
         allow update: if isValidId(roomCode) && isValidId(deviceId)
           && isValidDeviceClaim(incoming())
           && existsAfter(/databases/$(database)/documents/rooms/$(roomCode))
-          && existing().claimedAt < getAfter(/databases/$(database)/documents/rooms/$(roomCode)).data.createdAt;
-        allow delete: if isValidId(roomCode) && isValidId(deviceId) && isOwner();
+          && (
+            !exists(/databases/$(database)/documents/rooms/$(roomCode))
+            || existing().claimedAt < getAfter(/databases/$(database)/documents/rooms/$(roomCode)).data.createdAt
+          );
+        allow delete: if isValidId(roomCode) && isValidId(deviceId) && isAuthorizedOwner();
       }
     }
 

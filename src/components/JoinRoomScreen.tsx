@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { ArrowLeft, LogIn, Users, AlertCircle } from 'lucide-react';
 import type { RoomState } from '../shared/types.ts';
 import { getOrCreateDeviceId } from '../utils/deviceId.ts';
@@ -37,6 +37,7 @@ export function JoinRoomScreen({
   onJoined: (room: RoomState, playerId: string) => void;
 }) {
   const [codeInput, setCodeInput] = useState(initialCode.toLowerCase());
+  const submittingRef = useRef(false);
 
   useEffect(() => {
     setCodeInput(initialCode.toLowerCase());
@@ -105,6 +106,8 @@ export function JoinRoomScreen({
       return;
     }
 
+    if (submittingRef.current) return;
+    submittingRef.current = true;
     setSubmitting(true);
     try {
       const { room, playerId } = await joinRoomInFirestore({
@@ -147,10 +150,20 @@ export function JoinRoomScreen({
         return;
       }
       const rawMsg = (err as Error).message || '';
-      setError(
-        rawMsg.startsWith('{') ? 'Gagal masuk room. Coba lagi ya!' : rawMsg || 'Gagal masuk room.'
-      );
+      const lower = rawMsg.toLowerCase();
+      if (lower.includes('resource-exhausted') || lower.includes('quota')) {
+        setError('Server sedang penuh. Tunggu sebentar lalu coba lagi ya!');
+      } else if (lower.includes('unavailable') || lower.includes('offline')) {
+        setError('Koneksi internet terputus. Cek sinyal lalu coba lagi ya!');
+      } else if (lower.includes('aborted') || lower.includes('deadline-exceeded')) {
+        setError('Server sedang ramai. Coba pencet masuk sekali lagi ya!');
+      } else {
+        setError(
+          rawMsg.startsWith('{') ? 'Gagal masuk room. Coba lagi ya!' : rawMsg || 'Gagal masuk room.'
+        );
+      }
     } finally {
+      submittingRef.current = false;
       setSubmitting(false);
     }
   };
@@ -201,11 +214,11 @@ export function JoinRoomScreen({
         >
           <ArrowLeft size={18} strokeWidth={3} />
         </button>
-        <div className="min-w-0 leading-tight">
+        <div className="min-w-0 flex-1 leading-tight">
           <h1 className="poster-title-blue text-[22px] leading-none text-[#FFD600]">
             MASUK ROOM
           </h1>
-          <p className="text-[11px] font-semibold text-white/75 mt-0.5">
+          <p className="text-[11px] font-semibold text-white/75 mt-0.5 truncate">
             Ketik kode seperti warkursigame01 atau tempel link
           </p>
         </div>
