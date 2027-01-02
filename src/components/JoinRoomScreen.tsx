@@ -2,10 +2,12 @@ import { useEffect, useRef, useState } from 'react';
 import { ArrowLeft, LogIn, Users, AlertCircle } from 'lucide-react';
 import type { RoomState } from '../shared/types.ts';
 import { getOrCreateDeviceId } from '../utils/deviceId.ts';
+import { getSavedRoomSession } from '../utils/roomSession.ts';
 import {
   fetchRoomPreview,
   joinRoomInFirestore,
   JoinRoomError,
+  tryResumeRoomSession,
   type RoomPreviewData,
 } from '../services/firestoreGame.ts';
 
@@ -65,32 +67,65 @@ export function JoinRoomScreen({
     }
 
     let cancelled = false;
-    const timer = window.setTimeout(() => {
+    const timer = window.setTimeout(async () => {
       setChecking(true);
       setPreviewError(null);
       const deviceId = getOrCreateDeviceId();
-      fetchRoomPreview(normalizedSlug, deviceId)
-        .then((data) => {
-          if (!cancelled) setPreview(data);
-        })
-        .catch((err) => {
-          if (cancelled) return;
-          setPreview(null);
-          const rawMsg = (err as Error).message || '';
-          setPreviewError(
-            rawMsg.startsWith('{') ? 'Gagal mengecek room. Coba lagi!' : rawMsg || 'Room tidak ketemu.'
-          );
-        })
-        .finally(() => {
-          if (!cancelled) setChecking(false);
-        });
+      const savedSession = getSavedRoomSession(normalizedSlug);
+      try {
+        const data = await fetchRoomPreview(normalizedSlug, deviceId, savedSession);
+        if (cancelled) return;
+        setPreview(data);
+
+        // Auto-enter immediately if this device is recognized as the room Host!
+        if (data.rejoinIsHost && data.rejoinPlayerId && data.phase !== 'FINISHED') {
+          const resumed = await tryResumeRoomSession(normalizedSlug, savedSession, deviceId);
+          if (!cancelled && resumed) {
+            onJoined(resumed.room, resumed.playerId);
+            return;
+          }
+        }
+      } catch (err) {
+        if (cancelled) return;
+        setPreview(null);
+        const rawMsg = (err as Error).message || '';
+        setPreviewError(
+          rawMsg.startsWith('{') ? 'Gagal mengecek room. Coba lagi!' : rawMsg || 'Room tidak ketemu.'
+        );
+      } finally {
+        if (!cancelled) setChecking(false);
+      }
     }, 280);
 
     return () => {
       cancelled = true;
       clearTimeout(timer);
     };
-  }, [normalizedSlug]);
+  }, [normalizedSlug, onJoined]);
+
+  const handleResumeDetected = async () => {
+    if (!preview?.rejoinPlayerId || submittingRef.current) return;
+    submittingRef.current = true;
+    setSubmitting(true);
+    setError(null);
+    try {
+      const resumed = await tryResumeRoomSession(
+        preview.code,
+        getSavedRoomSession(preview.code),
+        getOrCreateDeviceId()
+      );
+      if (resumed) {
+        onJoined(resumed.room, resumed.playerId);
+      } else {
+        setError('Sesi lama tidak ditemukan. Silakan masuk kembali.');
+      }
+    } catch {
+      setError('Gagal masuk kembali. Coba lagi ya!');
+    } finally {
+      submittingRef.current = false;
+      setSubmitting(false);
+    }
+  };
 
   const handleJoin = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -140,6 +175,9 @@ export function JoinRoomScreen({
                   previewDurationSec: 30,
                 },
                 alreadyJoinedName: null,
+                rejoinPlayerId: null,
+                rejoinIsHost: false,
+                roomCreatedAt: 0,
               }
         );
         return;
@@ -270,9 +308,29 @@ export function JoinRoomScreen({
             )}
 
             {preview?.alreadyJoinedName && (
-              <div className="mt-2 flex items-center gap-1.5 text-[11px] font-bold text-[#FFD600]">
-                <AlertCircle size={13} className="shrink-0" />
-                <span>HP ini sudah terdaftar sebagai {preview.alreadyJoinedName}.</span>
+              <div className="mt-2.5 flex flex-col gap-2">
+                <div className="flex items-center gap-1.5 text-[11px] font-bold text-[#FFD600]">
+                  <AlertCircle size={13} className="shrink-0" />
+                  <span>
+                    {preview.rejoinIsHost
+                      ? `Terdeteksi sebagai HOST (${preview.alreadyJoinedName})`
+                      : `HP ini sudah terdaftar sebagai ${preview.alreadyJoinedName}.`}
+                  </span>
+                </div>
+                {preview.rejoinPlayerId && (
+                  <button
+                    type="button"
+                    disabled={submitting}
+                    onClick={handleResumeDetected}
+                    className={`btn-chunky w-full min-h-[42px] text-[13px] rounded-xl ${
+                      preview.rejoinIsHost ? 'btn-chunky-yellow' : 'btn-chunky-green'
+                    }`}
+                  >
+                    {preview.rejoinIsHost
+                      ? 'MASUK SEBAGAI HOST'
+                      : `LANJUT SEBAGAI ${preview.alreadyJoinedName.toUpperCase()}`}
+                  </button>
+                )}
               </div>
             )}
           </div>

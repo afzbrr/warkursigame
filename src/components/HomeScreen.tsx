@@ -3,6 +3,7 @@ import { Plus, LogIn, Radio, Shield, RefreshCw, Users, Trophy } from 'lucide-rea
 import type { PublicRoomListItem } from '../shared/types.ts';
 import { WarKursiLogo, CreatorSticker, Chair3DSvg } from './GameAssets.tsx';
 import { subscribePublicRooms } from '../services/firestoreGame.ts';
+import { getAllSavedRoomSessions } from '../utils/roomSession.ts';
 
 export function HomeScreen({
   onCreateClick,
@@ -63,17 +64,31 @@ export function HomeScreen({
     return { label: 'BUKA', cls: 'bg-[#00C853] text-[#051C0D]' };
   };
 
+  const savedSessions = useMemo(
+    () => getAllSavedRoomSessions(),
+    [rooms, subKey]
+  );
+
   const renderRoomCard = (room: PublicRoomListItem, isFriend: boolean) => {
     const badge = getStatusBadge(room);
+    const saved = savedSessions[room.code];
+    const isMyHost = Boolean(saved?.isHost && room.phase !== 'FINISHED');
+    const isMyRejoin = Boolean(saved && !saved.isHost && room.phase !== 'FINISHED');
     const canJoin =
-      !room.registrationClosed &&
-      room.phase === 'LOBBY' &&
-      room.playerCount < room.maxPlayers;
+      isMyHost ||
+      isMyRejoin ||
+      (!room.registrationClosed &&
+        room.phase === 'LOBBY' &&
+        room.playerCount < room.maxPlayers);
     return (
       <div
         key={room.code}
         className={`flex items-center gap-2.5 bg-[#06153a] border-2 border-[#050814] rounded-xl px-3 py-2 ${
-          isFriend ? 'border-l-4 border-l-[#00C853]' : 'border-l-4 border-l-[#FFD600]'
+          isMyHost
+            ? 'border-l-4 border-l-[#FFD600] ring-1 ring-[#FFD600]/40'
+            : isFriend
+              ? 'border-l-4 border-l-[#00C853]'
+              : 'border-l-4 border-l-[#FFD600]'
         }`}
       >
         <div className="min-w-0 flex-1 leading-tight">
@@ -81,6 +96,11 @@ export function HomeScreen({
             <span className="text-[13px] font-extrabold text-white truncate">
               {room.roomName || room.hostName}
             </span>
+            {isMyHost && (
+              <span className="text-[8px] font-black px-1.5 py-0.5 rounded border border-[#050814] bg-[#FFD600] text-[#050814] shrink-0">
+                HOST
+              </span>
+            )}
             <span
               className={`text-[8px] font-black px-1.5 py-0.5 rounded border border-[#050814] shrink-0 ${badge.cls}`}
             >
@@ -103,13 +123,17 @@ export function HomeScreen({
           onClick={() => onJoinRoomCode(room.code)}
           className={`btn-chunky px-2.5 min-h-[32px] text-[10px] rounded-lg shrink-0 ${
             canJoin
-              ? isFriend
-                ? 'btn-chunky-green'
-                : 'btn-chunky-yellow'
+              ? isMyHost
+                ? 'btn-chunky-yellow'
+                : isMyRejoin
+                  ? 'btn-chunky-blue'
+                  : isFriend
+                    ? 'btn-chunky-green'
+                    : 'btn-chunky-yellow'
               : 'btn-chunky-dark opacity-60'
           }`}
         >
-          {canJoin ? 'MASUK' : badge.label}
+          {isMyHost ? 'MASUK HOST' : isMyRejoin ? 'LANJUT' : canJoin ? 'MASUK' : badge.label}
         </button>
       </div>
     );

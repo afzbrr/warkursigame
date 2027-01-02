@@ -30,6 +30,15 @@ import {
 import { ConfettiBurst, CreatorSticker, formatCountdown } from './GameAssets.tsx';
 import { WinnerOverlay } from './WinnerOverlay.tsx';
 
+function getChairRingRadius(count: number): number {
+  if (count <= 2) return 0.92;
+  if (count <= 5) return 1.2;
+  if (count <= 9) return 1.42;
+  if (count <= 14) return 1.75;
+  if (count <= 24) return 2.15;
+  return 2.48;
+}
+
 function applyStickmanPose(
   rig: StickmanRig,
   pose: 'idle' | 'dance' | 'sit' | 'eliminated',
@@ -116,7 +125,7 @@ export function WarKursi3DRoom({
   chairToast: { id: number; message: string } | null;
   confettiKey: number;
   onReadyAudio: () => void;
-  onStartGame: () => void;
+  onStartGame: () => Promise<void> | void;
   onTapChair: (chairIndex: number) => void;
   onUnlockAudioRetry: () => void;
   onLeave: () => void;
@@ -125,6 +134,7 @@ export function WarKursi3DRoom({
   const mountRef = useRef<HTMLDivElement | null>(null);
   const [copiedLink, setCopiedLink] = useState(false);
   const [showPlayerList, setShowPlayerList] = useState(false);
+  const [startingGame, setStartingGame] = useState(false);
   const [localTakenAlert, setLocalTakenAlert] = useState<{ id: number; message: string } | null>(null);
 
   // Store latest reactive props in refs so the Three.js scene NEVER tears down on state updates
@@ -494,7 +504,7 @@ export function WarKursi3DRoom({
 
       activeChairCount = count;
       chairHitProxies = [];
-      const radius = count <= 2 ? 0.92 : count <= 5 ? 1.2 : count <= 9 ? 1.42 : 1.6;
+      const radius = getChairRingRadius(count);
       for (let i = 0; i < chairRigs.length; i++) {
         const rig = chairRigs[i];
         if (i < count) {
@@ -859,10 +869,11 @@ export function WarKursi3DRoom({
         orbitAngle += dt * 1.15;
       }
 
-      const chairRingRadius =
-        targetChairCount <= 2 ? 0.92 : targetChairCount <= 5 ? 1.2 : targetChairCount <= 9 ? 1.42 : 1.6;
-      const markerOrbitR = targetChairCount === 0 ? 1.3 : Math.min(2.65, chairRingRadius + 1.05);
+      const chairRingRadius = getChairRingRadius(targetChairCount);
+      const baseMarkerOrbitR =
+        targetChairCount === 0 ? 1.45 : Math.min(2.98, Math.max(2.1, chairRingRadius + 0.85));
       const activeCount = curLobby ? Math.max(1, curPlayers.length) : Math.max(1, curAliveCount);
+      const useTwoRings = activeCount > 14;
       let aliveCursor = 0;
 
       for (let i = 0; i < curPlayers.length; i++) {
@@ -917,12 +928,26 @@ export function WarKursi3DRoom({
           applyStickmanPose(rig, 'eliminated', elapsed);
         } else {
           const slotIdx = curLobby ? i : myAliveIdx;
+          const ringIdx = useTwoRings ? slotIdx % 2 : 0;
+          const ringCount = useTwoRings
+            ? ringIdx === 0
+              ? Math.ceil(activeCount / 2)
+              : Math.floor(activeCount / 2)
+            : activeCount;
+          const ringSlot = useTwoRings ? Math.floor(slotIdx / 2) : slotIdx;
+          const ringR = useTwoRings
+            ? ringIdx === 0
+              ? Math.min(2.25, baseMarkerOrbitR - 0.35)
+              : Math.min(3.02, baseMarkerOrbitR + 0.32)
+            : baseMarkerOrbitR;
+          const stagger = useTwoRings && ringIdx === 1 ? Math.PI / Math.max(1, ringCount) : 0;
           const ang =
             Math.PI / 2 +
-            (slotIdx / activeCount) * Math.PI * 2 +
+            (ringSlot / Math.max(1, ringCount)) * Math.PI * 2 +
+            stagger +
             (curLobby ? 0 : orbitAngle);
-          const targetX = Math.cos(ang) * markerOrbitR;
-          const targetZ = Math.sin(ang) * markerOrbitR;
+          const targetX = Math.cos(ang) * ringR;
+          const targetZ = Math.sin(ang) * ringR;
           rig.group.position.x = THREE.MathUtils.damp(rig.group.position.x, targetX, curMusic ? 12 : 8, dt);
           rig.group.position.z = THREE.MathUtils.damp(rig.group.position.z, targetZ, curMusic ? 12 : 8, dt);
           rig.group.position.y = 0;
@@ -1280,17 +1305,38 @@ export function WarKursi3DRoom({
 
           {/* Floating Bottom Controls */}
           <div className="absolute bottom-2.5 inset-x-3 z-30 flex flex-col items-center gap-2 pointer-events-none">
-            {isHost && connectedPlayers.length >= Math.max(2, room.winnerCount + 1) ? (
-              <div className="w-full max-w-[340px] flex items-center gap-2 pointer-events-auto">
-                <button
-                  type="button"
-                  onClick={onStartGame}
-                  className="btn-chunky btn-chunky-red w-full min-h-[52px] text-[19px] px-3 rotate-[0.5deg]"
-                >
-                  <Play size={20} strokeWidth={3.5} />
-                  <span>{room.players.length >= room.maxPlayers ? 'START · ROOM PENUH' : 'START'}</span>
-                </button>
-              </div>
+            {isHost ? (
+              connectedPlayers.length >= Math.max(2, room.winnerCount + 1) ? (
+                <div className="w-full max-w-[340px] flex items-center gap-2 pointer-events-auto">
+                  <button
+                    type="button"
+                    disabled={startingGame}
+                    onClick={async () => {
+                      if (startingGame) return;
+                      setStartingGame(true);
+                      try {
+                        await onStartGame();
+                      } finally {
+                        setStartingGame(false);
+                      }
+                    }}
+                    className="btn-chunky btn-chunky-red w-full min-h-[52px] text-[19px] px-3 rotate-[0.5deg] disabled:opacity-75"
+                  >
+                    <Play size={20} strokeWidth={3.5} />
+                    <span>
+                      {startingGame
+                        ? 'MEMULAI...'
+                        : room.players.length >= room.maxPlayers
+                          ? 'START · ROOM PENUH'
+                          : 'START'}
+                    </span>
+                  </button>
+                </div>
+              ) : (
+                <div className="sticker-tag bg-[#081D52]/95 text-[#FFD600] w-full max-w-[340px] min-h-[44px] rounded-xl text-[12px] px-3 text-center tabular-nums">
+                  {`Host · Butuh ${Math.max(2, room.winnerCount + 1) - connectedPlayers.length} pemain lagi untuk START`}
+                </div>
+              )
             ) : connectedPlayers.length >= Math.max(2, room.winnerCount + 1) ? (
               <div className="sticker-tag bg-[#081D52]/95 text-[#FFD600] w-full max-w-[340px] min-h-[44px] rounded-xl text-[12px] px-3 text-center">
                 {room.players.length >= room.maxPlayers

@@ -974,13 +974,116 @@ export interface StickmanRig {
   dispose: () => void;
 }
 
-/** Composite multi-part stylized 3D TV game-show mascot with capsule body, jersey trim, sculpted sneakers, glossy expressive face, cartoon outlines, mini DJ headphones & floating sticker label */
+interface SharedStickmanAssets {
+  shadowGeo: THREE.PlaneGeometry;
+  legGeo: THREE.CapsuleGeometry;
+  sockGeo: THREE.CylinderGeometry;
+  soleGeo: THREE.BoxGeometry;
+  upperGeo: THREE.BoxGeometry;
+  toeGeo: THREE.SphereGeometry;
+  heelGeo: THREE.BoxGeometry;
+  torsoGeo: THREE.CapsuleGeometry;
+  neckGeo: THREE.CylinderGeometry;
+  collarGeo: THREE.TorusGeometry;
+  chestStripeGeo: THREE.CylinderGeometry;
+  chestBadgeGeo: THREE.CylinderGeometry;
+  beltGeo: THREE.TorusGeometry;
+  buckleGeo: THREE.BoxGeometry;
+  armCapGeo: THREE.CapsuleGeometry;
+  shoulderGeo: THREE.SphereGeometry;
+  wristGeo: THREE.CylinderGeometry;
+  handGeo: THREE.SphereGeometry;
+  headGeo: THREE.SphereGeometry;
+  earGeo: THREE.SphereGeometry;
+  hpRailGeo: THREE.TorusGeometry;
+  hpBandGeo: THREE.TorusGeometry;
+  earCushionGeo: THREE.CylinderGeometry;
+  earShellGeo: THREE.CylinderGeometry;
+  earRimGeo: THREE.TorusGeometry;
+  earDotGeo: THREE.CylinderGeometry;
+  eyeGeo: THREE.SphereGeometry;
+  catchGeo: THREE.SphereGeometry;
+  browGeo: THREE.CapsuleGeometry;
+  blushGeo: THREE.CircleGeometry;
+  smileGeo: THREE.TorusGeometry;
+  happyMouthGeo: THREE.CircleGeometry;
+  tongueGeo: THREE.CircleGeometry;
+  xBarGeo: THREE.BoxGeometry;
+  frownGeo: THREE.TorusGeometry;
+  darkTrimMat: THREE.MeshLambertMaterial;
+  outlineMat: THREE.MeshBasicMaterial;
+  cushionMat: THREE.MeshLambertMaterial;
+  eyeMat: THREE.MeshBasicMaterial;
+  catchlightMat: THREE.MeshBasicMaterial;
+  blushMat: THREE.MeshBasicMaterial;
+  mouthInnerMat: THREE.MeshBasicMaterial;
+  tongueMat: THREE.MeshBasicMaterial;
+}
+
+let _sharedStickmanAssets: SharedStickmanAssets | null = null;
+function getSharedStickmanAssets(): SharedStickmanAssets {
+  if (_sharedStickmanAssets) return _sharedStickmanAssets;
+  _sharedStickmanAssets = {
+    shadowGeo: new THREE.PlaneGeometry(1.12, 1.12),
+    legGeo: new THREE.CapsuleGeometry(0.082, 0.31, 4, 8),
+    sockGeo: new THREE.CylinderGeometry(0.088, 0.082, 0.065, 8),
+    soleGeo: new THREE.BoxGeometry(0.2, 0.055, 0.31),
+    upperGeo: new THREE.BoxGeometry(0.18, 0.095, 0.21),
+    toeGeo: new THREE.SphereGeometry(0.092, 8, 6),
+    heelGeo: new THREE.BoxGeometry(0.16, 0.04, 0.03),
+    torsoGeo: new THREE.CapsuleGeometry(0.205, 0.28, 5, 10),
+    neckGeo: new THREE.CylinderGeometry(0.088, 0.1, 0.12, 8),
+    collarGeo: new THREE.TorusGeometry(0.135, 0.028, 6, 12),
+    chestStripeGeo: new THREE.CylinderGeometry(0.217, 0.213, 0.085, 12, 1, true),
+    chestBadgeGeo: new THREE.CylinderGeometry(0.058, 0.058, 0.024, 10),
+    beltGeo: new THREE.TorusGeometry(0.19, 0.024, 5, 12),
+    buckleGeo: new THREE.BoxGeometry(0.075, 0.05, 0.028),
+    armCapGeo: new THREE.CapsuleGeometry(0.064, 0.29, 4, 7),
+    shoulderGeo: new THREE.SphereGeometry(0.084, 7, 6),
+    wristGeo: new THREE.CylinderGeometry(0.072, 0.068, 0.055, 8),
+    handGeo: new THREE.SphereGeometry(0.086, 8, 8),
+    headGeo: new THREE.SphereGeometry(0.32, 14, 12),
+    earGeo: new THREE.SphereGeometry(0.068, 7, 6),
+    hpRailGeo: new THREE.TorusGeometry(0.342, 0.022, 6, 16, Math.PI * 1.04),
+    hpBandGeo: new THREE.TorusGeometry(0.352, 0.042, 7, 18, Math.PI * 0.72),
+    earCushionGeo: new THREE.CylinderGeometry(0.125, 0.125, 0.055, 12),
+    earShellGeo: new THREE.CylinderGeometry(0.105, 0.118, 0.062, 12),
+    earRimGeo: new THREE.TorusGeometry(0.082, 0.016, 5, 12),
+    earDotGeo: new THREE.CylinderGeometry(0.046, 0.046, 0.022, 10),
+    eyeGeo: new THREE.SphereGeometry(0.048, 8, 8),
+    catchGeo: new THREE.SphereGeometry(0.017, 5, 5),
+    browGeo: new THREE.CapsuleGeometry(0.012, 0.055, 3, 5),
+    blushGeo: new THREE.CircleGeometry(0.046, 8),
+    smileGeo: new THREE.TorusGeometry(0.068, 0.016, 5, 10, Math.PI),
+    happyMouthGeo: new THREE.CircleGeometry(0.098, 10, Math.PI, Math.PI),
+    tongueGeo: new THREE.CircleGeometry(0.048, 7, Math.PI, Math.PI),
+    xBarGeo: new THREE.BoxGeometry(0.088, 0.022, 0.018),
+    frownGeo: new THREE.TorusGeometry(0.055, 0.014, 5, 8, Math.PI),
+    darkTrimMat: new THREE.MeshLambertMaterial({ color: 0x11172a }),
+    outlineMat: new THREE.MeshBasicMaterial({ color: 0x050814, side: THREE.BackSide }),
+    cushionMat: new THREE.MeshLambertMaterial({ color: 0x1b2236 }),
+    eyeMat: new THREE.MeshBasicMaterial({ color: 0x050814 }),
+    catchlightMat: new THREE.MeshBasicMaterial({ color: 0xffffff }),
+    blushMat: new THREE.MeshBasicMaterial({
+      color: 0xff8fa3,
+      transparent: true,
+      opacity: 0.52,
+      depthWrite: false,
+    }),
+    mouthInnerMat: new THREE.MeshBasicMaterial({ color: 0xd9182b, side: THREE.DoubleSide }),
+    tongueMat: new THREE.MeshBasicMaterial({ color: 0xff7b93, side: THREE.DoubleSide }),
+  };
+  return _sharedStickmanAssets;
+}
+
+/** Composite multi-part stylized 3D TV game-show mascot with pooled shared geometries/materials for smooth 50-player performance */
 export function buildStickman3D(
   colorHex: string,
   accentHex: string,
   shadowTex: THREE.CanvasTexture,
   phaseOffset: number
 ): StickmanRig {
+  const s = getSharedStickmanAssets();
   const group = new THREE.Group();
   const bodyGroup = new THREE.Group();
   group.add(bodyGroup);
@@ -988,117 +1091,59 @@ export function buildStickman3D(
   const originalColor = new THREE.Color(colorHex);
   const originalAccent = new THREE.Color(accentHex);
 
-  const bodyMat = new THREE.MeshLambertMaterial({
-    color: originalColor.clone(),
-  });
-  const limbMat = new THREE.MeshLambertMaterial({
-    color: originalAccent.clone(),
-  });
-  const headMat = new THREE.MeshLambertMaterial({
-    color: 0xffffff,
-  });
-  const bandMat = new THREE.MeshLambertMaterial({
-    color: originalColor.clone(),
-  });
-  const whiteTrimMat = new THREE.MeshLambertMaterial({
-    color: 0xf7f9ff,
-  });
+  // Only color-mutable materials are created per rig (disposed in rig.dispose())
+  const bodyMat = new THREE.MeshLambertMaterial({ color: originalColor.clone() });
+  const limbMat = new THREE.MeshLambertMaterial({ color: originalAccent.clone() });
+  const headMat = new THREE.MeshLambertMaterial({ color: 0xffffff });
+  const bandMat = new THREE.MeshLambertMaterial({ color: originalColor.clone() });
+  const whiteTrimMat = new THREE.MeshLambertMaterial({ color: 0xf7f9ff });
   const goldAccentMat = new THREE.MeshLambertMaterial({
     color: 0xffd600,
     emissive: 0x7a5900,
     emissiveIntensity: 0.25,
   });
-  const darkTrimMat = new THREE.MeshLambertMaterial({
-    color: 0x11172a,
-  });
-  const outlineMat = new THREE.MeshBasicMaterial({
-    color: 0x050814,
-    side: THREE.BackSide,
-  });
-  const cushionMat = new THREE.MeshLambertMaterial({
-    color: 0x1b2236,
-  });
-  const shoeUpperMat = new THREE.MeshLambertMaterial({
-    color: originalColor.clone(),
-  });
-  const earcupGlowMat = new THREE.MeshBasicMaterial({
-    color: 0xffd600,
-  });
-  const eyeMat = new THREE.MeshBasicMaterial({
-    color: 0x050814,
-  });
-  const catchlightMat = new THREE.MeshBasicMaterial({
-    color: 0xffffff,
-  });
-  const blushMat = new THREE.MeshBasicMaterial({
-    color: 0xff8fa3,
+  const shoeUpperMat = new THREE.MeshLambertMaterial({ color: originalColor.clone() });
+  const earcupGlowMat = new THREE.MeshBasicMaterial({ color: 0xffd600 });
+  const shadowMat = new THREE.MeshBasicMaterial({
+    map: shadowTex,
     transparent: true,
-    opacity: 0.52,
     depthWrite: false,
-  });
-  const mouthInnerMat = new THREE.MeshBasicMaterial({
-    color: 0xd9182b,
-    side: THREE.DoubleSide,
-  });
-  const tongueMat = new THREE.MeshBasicMaterial({
-    color: 0xff7b93,
-    side: THREE.DoubleSide,
+    opacity: 0.6,
   });
 
   // Floor contact shadow (shared texture - do NOT dispose shadowTex)
-  const shadow = new THREE.Mesh(
-    new THREE.PlaneGeometry(1.12, 1.12),
-    new THREE.MeshBasicMaterial({
-      map: shadowTex,
-      transparent: true,
-      depthWrite: false,
-      opacity: 0.6,
-    })
-  );
+  const shadow = new THREE.Mesh(s.shadowGeo, shadowMat);
   shadow.rotation.x = -Math.PI / 2;
   shadow.position.y = 0.018;
   group.add(shadow);
 
   // Legs pivoted at hips (y = 0.68) with sculpted chunky sneakers grounded at y = 0.0
-  const legGeo = new THREE.CapsuleGeometry(0.082, 0.31, 4, 10);
-  const sockGeo = new THREE.CylinderGeometry(0.088, 0.082, 0.065, 10);
-  const soleGeo = new THREE.BoxGeometry(0.2, 0.055, 0.31);
-  const upperGeo = new THREE.BoxGeometry(0.18, 0.095, 0.21);
-  const toeGeo = new THREE.SphereGeometry(0.092, 10, 8);
-  const heelGeo = new THREE.BoxGeometry(0.16, 0.04, 0.03);
-
   const makeLeg = (xOffset: number) => {
     const legPivot = new THREE.Group();
     legPivot.position.set(xOffset, 0.68, 0);
 
-    const legCap = new THREE.Mesh(legGeo, limbMat);
+    const legCap = new THREE.Mesh(s.legGeo, limbMat);
     legCap.position.y = -0.255;
-    legCap.castShadow = true;
     legPivot.add(legCap);
 
-    // White athletic sock cuff
-    const sock = new THREE.Mesh(sockGeo, whiteTrimMat);
+    const sock = new THREE.Mesh(s.sockGeo, whiteTrimMat);
     sock.position.y = -0.51;
     legPivot.add(sock);
 
-    // Crisp white sneaker sole (bottom flush at y = -0.68 -> world y = 0.0)
-    const sole = new THREE.Mesh(soleGeo, whiteTrimMat);
+    const sole = new THREE.Mesh(s.soleGeo, whiteTrimMat);
     sole.position.set(0, -0.6525, 0.055);
     legPivot.add(sole);
 
-    // Colored sneaker upper
-    const upper = new THREE.Mesh(upperGeo, shoeUpperMat);
+    const upper = new THREE.Mesh(s.upperGeo, shoeUpperMat);
     upper.position.set(0, -0.585, 0.02);
     legPivot.add(upper);
 
-    // Rounded white toe cap
-    const toe = new THREE.Mesh(toeGeo, whiteTrimMat);
+    const toe = new THREE.Mesh(s.toeGeo, whiteTrimMat);
     toe.scale.set(0.98, 0.65, 0.95);
     toe.position.set(0, -0.59, 0.13);
     legPivot.add(toe);
 
-    // Subtle dark heel tab
-    const heel = new THREE.Mesh(heelGeo, darkTrimMat);
+    const heel = new THREE.Mesh(s.heelGeo, s.darkTrimMat);
     heel.position.set(0, -0.585, -0.09);
     legPivot.add(heel);
 
@@ -1108,92 +1153,63 @@ export function buildStickman3D(
   const rightLeg = makeLeg(0.14);
   bodyGroup.add(leftLeg, rightLeg);
 
-  // Rounded sporty jersey torso + subtle dark cartoon outline hull
-  const torsoGeo = new THREE.CapsuleGeometry(0.205, 0.28, 6, 12);
-  const torso = new THREE.Mesh(torsoGeo, bodyMat);
+  // Rounded sporty jersey torso (only torso casts dynamic shadow to cut shadow draw calls 6x!)
+  const torso = new THREE.Mesh(s.torsoGeo, bodyMat);
   torso.position.y = 0.96;
   torso.scale.set(1.06, 1.0, 0.88);
   torso.castShadow = true;
   bodyGroup.add(torso);
 
-  const torsoOutline = new THREE.Mesh(torsoGeo, outlineMat);
+  const torsoOutline = new THREE.Mesh(s.torsoGeo, s.outlineMat);
   torsoOutline.position.y = 0.96;
   torsoOutline.scale.set(1.13, 1.045, 0.95);
   bodyGroup.add(torsoOutline);
 
-  // White athletic collar ring & neat neck post
-  const neck = new THREE.Mesh(
-    new THREE.CylinderGeometry(0.088, 0.1, 0.12, 10),
-    headMat
-  );
+  const neck = new THREE.Mesh(s.neckGeo, headMat);
   neck.position.y = 1.29;
   bodyGroup.add(neck);
 
-  const collar = new THREE.Mesh(
-    new THREE.TorusGeometry(0.135, 0.028, 7, 16),
-    whiteTrimMat
-  );
+  const collar = new THREE.Mesh(s.collarGeo, whiteTrimMat);
   collar.rotation.x = Math.PI / 2;
   collar.position.y = 1.235;
   bodyGroup.add(collar);
 
-  // Sporty varsity chest stripe + bright yellow front badge (readable from far away!)
-  const chestStripe = new THREE.Mesh(
-    new THREE.CylinderGeometry(0.217, 0.213, 0.085, 14, 1, true),
-    whiteTrimMat
-  );
+  const chestStripe = new THREE.Mesh(s.chestStripeGeo, whiteTrimMat);
   chestStripe.position.y = 1.02;
   chestStripe.scale.set(1.06, 1.0, 0.88);
   bodyGroup.add(chestStripe);
 
-  const chestBadge = new THREE.Mesh(
-    new THREE.CylinderGeometry(0.058, 0.058, 0.024, 12),
-    goldAccentMat
-  );
+  const chestBadge = new THREE.Mesh(s.chestBadgeGeo, goldAccentMat);
   chestBadge.rotation.x = Math.PI / 2;
   chestBadge.position.set(0.075, 1.09, 0.175);
   bodyGroup.add(chestBadge);
 
-  // Dark waist belt trim + yellow buckle on front
-  const belt = new THREE.Mesh(
-    new THREE.TorusGeometry(0.19, 0.024, 6, 16),
-    darkTrimMat
-  );
+  const belt = new THREE.Mesh(s.beltGeo, s.darkTrimMat);
   belt.rotation.x = Math.PI / 2;
   belt.scale.set(1.06, 0.88, 1.0);
   belt.position.y = 0.78;
   bodyGroup.add(belt);
 
-  const buckle = new THREE.Mesh(
-    new THREE.BoxGeometry(0.075, 0.05, 0.028),
-    goldAccentMat
-  );
+  const buckle = new THREE.Mesh(s.buckleGeo, goldAccentMat);
   buckle.position.set(0, 0.78, 0.184);
   bodyGroup.add(buckle);
-
-  // Arms pivoted at shoulders (y = 1.15) with rounded shoulder caps, wristbands & gloved hands
-  const armCapGeo = new THREE.CapsuleGeometry(0.064, 0.29, 4, 8);
-  const shoulderGeo = new THREE.SphereGeometry(0.084, 9, 8);
-  const wristGeo = new THREE.CylinderGeometry(0.072, 0.068, 0.055, 10);
-  const handGeo = new THREE.SphereGeometry(0.086, 10, 10);
 
   const makeArm = (xOffset: number) => {
     const armPivot = new THREE.Group();
     armPivot.position.set(xOffset, 1.15, 0);
 
-    const shoulder = new THREE.Mesh(shoulderGeo, bodyMat);
+    const shoulder = new THREE.Mesh(s.shoulderGeo, bodyMat);
     armPivot.add(shoulder);
 
-    const armCap = new THREE.Mesh(armCapGeo, bodyMat);
+    const armCap = new THREE.Mesh(s.armCapGeo, bodyMat);
     armCap.position.y = -0.21;
-    armCap.castShadow = true;
     armPivot.add(armCap);
 
-    const wristband = new THREE.Mesh(wristGeo, whiteTrimMat);
+    const wristband = new THREE.Mesh(s.wristGeo, whiteTrimMat);
     wristband.position.y = -0.4;
     armPivot.add(wristband);
 
-    const hand = new THREE.Mesh(handGeo, headMat);
+    const hand = new THREE.Mesh(s.handGeo, headMat);
     hand.position.y = -0.485;
     armPivot.add(hand);
 
@@ -1205,137 +1221,103 @@ export function buildStickman3D(
   rightArm.rotation.z = -0.09;
   bodyGroup.add(leftArm, rightArm);
 
-  // Cute slightly wide glossy cartoon head inside headGroup so winner can nod happily!
+  // Cute slightly wide glossy cartoon head
   const headGroup = new THREE.Group();
   headGroup.position.y = 1.59;
   bodyGroup.add(headGroup);
 
-  const headGeo = new THREE.SphereGeometry(0.32, 16, 14);
-  const head = new THREE.Mesh(headGeo, headMat);
+  const head = new THREE.Mesh(s.headGeo, headMat);
   head.scale.set(1.05, 0.96, 1.0);
-  head.castShadow = true;
   headGroup.add(head);
 
-  // Subtle dark cartoon outline hull around head
-  const headOutline = new THREE.Mesh(headGeo, outlineMat);
+  const headOutline = new THREE.Mesh(s.headGeo, s.outlineMat);
   headOutline.scale.set(1.115, 1.025, 1.065);
   headGroup.add(headOutline);
 
-  // Small cute ears tucked right below headphone cushions
-  const earGeo = new THREE.SphereGeometry(0.068, 8, 8);
-  const earL = new THREE.Mesh(earGeo, headMat);
+  const earL = new THREE.Mesh(s.earGeo, headMat);
   earL.position.set(-0.315, -0.04, 0.02);
   earL.scale.set(0.65, 0.95, 0.85);
-  const earR = new THREE.Mesh(earGeo, headMat);
+  const earR = new THREE.Mesh(s.earGeo, headMat);
   earR.position.set(0.315, -0.04, 0.02);
   earR.scale.set(0.65, 0.95, 0.85);
   headGroup.add(earL, earR);
 
-  // Musical-chairs themed sporty MINI DJ HEADPHONES (looks awesome from front, side & back!)
-  const hpRail = new THREE.Mesh(
-    new THREE.TorusGeometry(0.342, 0.022, 7, 20, Math.PI * 1.04),
-    darkTrimMat
-  );
+  // Musical-chairs themed sporty MINI DJ HEADPHONES
+  const hpRail = new THREE.Mesh(s.hpRailGeo, s.darkTrimMat);
   hpRail.position.set(0, 0.02, 0);
   hpRail.rotation.z = -Math.PI * 0.02;
   headGroup.add(hpRail);
 
-  const hpBand = new THREE.Mesh(
-    new THREE.TorusGeometry(0.352, 0.042, 8, 22, Math.PI * 0.72),
-    bandMat
-  );
+  const hpBand = new THREE.Mesh(s.hpBandGeo, bandMat);
   hpBand.position.set(0, 0.032, 0);
   hpBand.rotation.z = Math.PI * 0.14;
   headGroup.add(hpBand);
-
-  const earCushionGeo = new THREE.CylinderGeometry(0.125, 0.125, 0.055, 14);
-  const earShellGeo = new THREE.CylinderGeometry(0.105, 0.118, 0.062, 14);
-  const earRimGeo = new THREE.TorusGeometry(0.082, 0.016, 6, 14);
-  const earDotGeo = new THREE.CylinderGeometry(0.046, 0.046, 0.022, 12);
 
   for (const side of [-1, 1]) {
     const cup = new THREE.Group();
     cup.position.set(side * 0.345, 0.015, 0);
     cup.rotation.z = -side * Math.PI * 0.5;
 
-    const foam = new THREE.Mesh(earCushionGeo, cushionMat);
+    const foam = new THREE.Mesh(s.earCushionGeo, s.cushionMat);
     foam.position.y = -0.018;
     cup.add(foam);
 
-    const shell = new THREE.Mesh(earShellGeo, bandMat);
+    const shell = new THREE.Mesh(s.earShellGeo, bandMat);
     shell.position.y = 0.03;
     cup.add(shell);
 
-    const rim = new THREE.Mesh(earRimGeo, whiteTrimMat);
+    const rim = new THREE.Mesh(s.earRimGeo, whiteTrimMat);
     rim.rotation.x = Math.PI / 2;
     rim.position.y = 0.062;
     cup.add(rim);
 
-    const dot = new THREE.Mesh(earDotGeo, earcupGlowMat);
+    const dot = new THREE.Mesh(s.earDotGeo, earcupGlowMat);
     dot.position.y = 0.06;
     cup.add(dot);
 
     headGroup.add(cup);
   }
 
-  // Floating spinning 3D golden crown perched neatly above headphone band (shown for champion #1!)
+  // Floating spinning 3D golden crown (shown for champion #1!)
   const crown = buildCrown3D();
   crown.position.set(0, 0.39, 0);
   crown.scale.setScalar(0.95);
   crown.visible = false;
   headGroup.add(crown);
 
-  // Expressive glossy face (+Z) with catchlight eyes, cute eyebrows, rosy cheeks & joyful mouth
+  // Expressive glossy face (+Z)
   const eyeGroup = new THREE.Group();
   eyeGroup.position.set(0, 0, 0.305);
 
-  const eyeGeo = new THREE.SphereGeometry(0.048, 10, 10);
-  const catchGeo = new THREE.SphereGeometry(0.017, 6, 6);
-  const browGeo = new THREE.CapsuleGeometry(0.012, 0.055, 3, 6);
-  const blushGeo = new THREE.CircleGeometry(0.046, 10);
-
   for (const side of [-1, 1]) {
-    const eye = new THREE.Mesh(eyeGeo, eyeMat);
+    const eye = new THREE.Mesh(s.eyeGeo, s.eyeMat);
     eye.scale.set(0.92, 1.28, 0.65);
     eye.position.set(side * 0.105, 0.025, 0);
     eyeGroup.add(eye);
 
-    // Bright white specular catchlight dot brings eyes to life!
-    const catchDot = new THREE.Mesh(catchGeo, catchlightMat);
+    const catchDot = new THREE.Mesh(s.catchGeo, s.catchlightMat);
     catchDot.position.set(side * 0.105 + 0.016, 0.052, 0.024);
     eyeGroup.add(catchDot);
 
-    // Cheerful slight-arched eyebrows
-    const brow = new THREE.Mesh(browGeo, darkTrimMat);
+    const brow = new THREE.Mesh(s.browGeo, s.darkTrimMat);
     brow.position.set(side * 0.108, 0.115, -0.008);
     brow.rotation.z = Math.PI / 2 - side * 0.18;
     eyeGroup.add(brow);
 
-    // Soft pink rosy cheeks
-    const blush = new THREE.Mesh(blushGeo, blushMat);
+    const blush = new THREE.Mesh(s.blushGeo, s.blushMat);
     blush.position.set(side * 0.168, -0.042, -0.022);
     blush.rotation.y = side * 0.42;
     blush.scale.set(1.25, 0.78, 1);
     eyeGroup.add(blush);
   }
 
-  const normalSmile = new THREE.Mesh(
-    new THREE.TorusGeometry(0.068, 0.016, 6, 12, Math.PI),
-    eyeMat
-  );
+  const normalSmile = new THREE.Mesh(s.smileGeo, s.eyeMat);
   normalSmile.position.set(0, -0.045, 0.022);
   normalSmile.rotation.z = Math.PI;
 
-  // Joyful wide-open happy mouth with tiny pink tongue for champions!
-  const happyMouth = new THREE.Mesh(
-    new THREE.CircleGeometry(0.098, 12, Math.PI, Math.PI),
-    mouthInnerMat
-  );
+  const happyMouth = new THREE.Mesh(s.happyMouthGeo, s.mouthInnerMat);
   happyMouth.position.set(0, -0.036, 0.022);
-  const tongue = new THREE.Mesh(
-    new THREE.CircleGeometry(0.048, 8, Math.PI, Math.PI),
-    tongueMat
-  );
+  const tongue = new THREE.Mesh(s.tongueGeo, s.tongueMat);
   tongue.position.set(0, -0.036, 0.004);
   happyMouth.add(tongue);
   happyMouth.visible = false;
@@ -1346,26 +1328,22 @@ export function buildStickman3D(
   // Eliminated X eyes + flat frown
   const eliminatedEyes = new THREE.Group();
   eliminatedEyes.position.set(0, 0, 0.312);
-  const xBarGeo = new THREE.BoxGeometry(0.088, 0.022, 0.018);
   for (const sx of [-0.105, 0.105]) {
-    const a = new THREE.Mesh(xBarGeo, eyeMat);
+    const a = new THREE.Mesh(s.xBarGeo, s.eyeMat);
     a.position.set(sx, 0.03, 0);
     a.rotation.z = Math.PI / 4;
-    const b = new THREE.Mesh(xBarGeo, eyeMat);
+    const b = new THREE.Mesh(s.xBarGeo, s.eyeMat);
     b.position.set(sx, 0.03, 0);
     b.rotation.z = -Math.PI / 4;
     eliminatedEyes.add(a, b);
   }
-  const frown = new THREE.Mesh(
-    new THREE.TorusGeometry(0.055, 0.014, 6, 10, Math.PI),
-    eyeMat
-  );
+  const frown = new THREE.Mesh(s.frownGeo, s.eyeMat);
   frown.position.set(0, -0.082, 0.012);
   eliminatedEyes.add(frown);
   eliminatedEyes.visible = false;
   headGroup.add(eliminatedEyes);
 
-  // Floating yellow sticker name + status / big DAPAT prize sprite right above head & headphones
+  // Floating yellow sticker name sprite
   const labelMat = new THREE.SpriteMaterial({
     transparent: true,
     depthTest: false,
@@ -1375,6 +1353,18 @@ export function buildStickman3D(
   labelSprite.scale.set(1.9, 0.76, 1);
   labelSprite.renderOrder = 10;
   group.add(labelSprite);
+
+  const perRigMaterials = [
+    bodyMat,
+    limbMat,
+    headMat,
+    bandMat,
+    whiteTrimMat,
+    goldAccentMat,
+    shoeUpperMat,
+    earcupGlowMat,
+    shadowMat,
+  ];
 
   const rig: StickmanRig = {
     group,
@@ -1449,17 +1439,19 @@ export function buildStickman3D(
     dispose() {
       rig.labelMat.map?.dispose();
       rig.labelMat.dispose();
-      const geos = new Set<THREE.BufferGeometry>();
-      const mats = new Set<THREE.Material>();
-      group.traverse((obj) => {
+      perRigMaterials.forEach((m) => m.dispose());
+      // Dispose crown's own geometries & materials (crown is built per rig)
+      const crownGeos = new Set<THREE.BufferGeometry>();
+      const crownMats = new Set<THREE.Material>();
+      crown.traverse((obj) => {
         if (obj instanceof THREE.Mesh) {
-          geos.add(obj.geometry);
+          crownGeos.add(obj.geometry);
           const objMats = Array.isArray(obj.material) ? obj.material : [obj.material];
-          objMats.forEach((m) => mats.add(m));
+          objMats.forEach((m) => crownMats.add(m));
         }
       });
-      geos.forEach((g) => g.dispose());
-      mats.forEach((m) => m.dispose());
+      crownGeos.forEach((g) => g.dispose());
+      crownMats.forEach((m) => m.dispose());
     },
   };
 

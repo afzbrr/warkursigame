@@ -73,6 +73,7 @@ export interface RoomState {
   lastEliminatedNames: string[];
   lastEventMessage: string | null;
   serverNow: number;
+  createdAt?: number;
 }
 
 export interface WinnerHistoryRecord {

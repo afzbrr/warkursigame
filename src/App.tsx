@@ -11,7 +11,14 @@ import {
   markPlayerReadyAudio,
   subscribeRoom,
   tapChairTransaction,
+  tryResumeRoomSession,
 } from './services/firestoreGame.ts';
+import { getOrCreateDeviceId } from './utils/deviceId.ts';
+import {
+  getSavedRoomSession,
+  removeRoomSession,
+  saveRoomSession,
+} from './utils/roomSession.ts';
 import { HomeScreen } from './components/HomeScreen.tsx';
 import { CreateRoomScreen } from './components/CreateRoomScreen.tsx';
 import { JoinRoomScreen } from './components/JoinRoomScreen.tsx';
@@ -126,6 +133,7 @@ export default function App() {
         code,
         (nextRoom) => {
           if (!nextRoom) {
+            removeRoomSession(code);
             showTempNotice('Room dihapus oleh Owner.');
             resetToHome();
             return;
@@ -403,8 +411,15 @@ export default function App() {
 
   const enterRoom = useCallback(
     (nextRoom: RoomState, pid: string) => {
+      const selfP = nextRoom.players.find((p) => p.id === pid);
       const isHostEntering =
-        nextRoom.hostId === pid || nextRoom.players.some((p) => p.id === pid && p.isHost);
+        nextRoom.hostId === pid || Boolean(selfP?.isHost);
+      saveRoomSession(nextRoom.code, {
+        playerId: pid,
+        isHost: isHostEntering,
+        playerName: selfP?.name || (isHostEntering ? nextRoom.hostName : ''),
+        roomCreatedAt: nextRoom.createdAt ?? 0,
+      });
       prevTakenChairIdsRef.current = new Map(
         nextRoom.chairs.map((c) => [c.index, c.takenByPlayerId])
       );
@@ -418,6 +433,51 @@ export default function App() {
       attachRoomSubscription(nextRoom.code);
     },
     [attachRoomSubscription]
+  );
+
+  // Auto-resume saved Host/Player when opening a direct room URL or refreshing the page
+  useEffect(() => {
+    if (!initialInviteCode) return;
+    let cancelled = false;
+    const saved = getSavedRoomSession(initialInviteCode);
+    const deviceId = getOrCreateDeviceId();
+    tryResumeRoomSession(initialInviteCode, saved, deviceId)
+      .then((res) => {
+        if (cancelled || !res) return;
+        enterRoom(res.room, res.playerId);
+        if (res.isHost) {
+          showTempNotice('Otomatis masuk kembali sebagai Host!');
+        } else if (res.playerName) {
+          showTempNotice(`Otomatis masuk kembali sebagai ${res.playerName}!`);
+        }
+      })
+      .catch(() => {
+        // Leave user on JoinRoomScreen gracefully
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [initialInviteCode, enterRoom, showTempNotice]);
+
+  const handleOpenRoomCode = useCallback(
+    async (code: string) => {
+      const saved = getSavedRoomSession(code);
+      if (saved) {
+        const res = await tryResumeRoomSession(code, saved, getOrCreateDeviceId());
+        if (res) {
+          enterRoom(res.room, res.playerId);
+          showTempNotice(
+            res.isHost
+              ? 'Otomatis masuk kembali sebagai Host!'
+              : `Otomatis masuk kembali sebagai ${res.playerName}!`
+          );
+          return;
+        }
+      }
+      setSelectedJoinCode(code);
+      setView('JOIN');
+    },
+    [enterRoom, showTempNotice]
   );
 
   const handleReadyAudio = useCallback(() => {
@@ -633,10 +693,7 @@ export default function App() {
               setSelectedJoinCode('');
               setView('JOIN');
             }}
-            onJoinRoomCode={(code) => {
-              setSelectedJoinCode(code);
-              setView('JOIN');
-            }}
+            onJoinRoomCode={handleOpenRoomCode}
             onOpenOwner={() => setOwnerOpen(true)}
           />
         )}

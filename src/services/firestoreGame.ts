@@ -16,6 +16,7 @@ import {
   type Unsubscribe,
 } from 'firebase/firestore';
 import { db, handleFirestoreError, OperationType } from '../firebase.ts';
+import { removeRoomSession, type SavedRoomSession } from '../utils/roomSession.ts';
 import {
   PLAYER_COLORS,
   type ChairState,
@@ -153,6 +154,7 @@ function toRoomState(roomDoc: RoomDoc, players: PlayerState[]): RoomState {
     lastEliminatedNames: roomDoc.lastEliminatedNames,
     lastEventMessage: roomDoc.lastEventMessage,
     serverNow: Date.now(),
+    createdAt: roomDoc.createdAt,
   };
 }
 
@@ -446,11 +448,15 @@ export interface RoomPreviewData {
   phase: RoomPhase;
   track: MusicTrack;
   alreadyJoinedName: string | null;
+  rejoinPlayerId: string | null;
+  rejoinIsHost: boolean;
+  roomCreatedAt: number;
 }
 
 export async function fetchRoomPreview(
   codeRaw: string,
-  deviceId: string
+  deviceId: string,
+  savedSession?: SavedRoomSession | null
 ): Promise<RoomPreviewData> {
   const code = codeRaw.trim().toLowerCase().replace(/[^a-z0-9]/g, '').slice(0, 32);
   if (!code) throw new Error('Kode room tidak valid.');
@@ -467,14 +473,37 @@ export async function fetchRoomPreview(
 
   const data = snap.data() as RoomDoc;
   let alreadyJoinedName: string | null = null;
+  let rejoinPlayerId: string | null = null;
+  let rejoinIsHost = false;
+
+  if (
+    savedSession &&
+    (savedSession.roomCreatedAt === 0 || savedSession.roomCreatedAt === data.createdAt)
+  ) {
+    if (savedSession.playerId === data.hostId) {
+      alreadyJoinedName = data.hostName || savedSession.playerName || 'Host';
+      rejoinPlayerId = data.hostId;
+      rejoinIsHost = true;
+    } else if (savedSession.playerId) {
+      alreadyJoinedName = savedSession.playerName || null;
+      rejoinPlayerId = savedSession.playerId;
+    }
+  }
+
   const cleanDeviceId = deviceId.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 80);
-  if (cleanDeviceId) {
+  if (!rejoinPlayerId && cleanDeviceId) {
     try {
       const claimSnap = await getDoc(doc(db, 'rooms', code, 'devices', cleanDeviceId));
       if (claimSnap.exists()) {
-        const claim = claimSnap.data() as { playerName?: string; claimedAt?: number };
-        if ((claim.claimedAt ?? 0) >= (data.createdAt ?? 0)) {
+        const claim = claimSnap.data() as {
+          playerId?: string;
+          playerName?: string;
+          claimedAt?: number;
+        };
+        if ((claim.claimedAt ?? 0) >= (data.createdAt ?? 0) && claim.playerId) {
           alreadyJoinedName = claim.playerName || null;
+          rejoinPlayerId = claim.playerId;
+          rejoinIsHost = claim.playerId === data.hostId;
         }
       }
     } catch {
@@ -493,7 +522,124 @@ export async function fetchRoomPreview(
     phase: data.phase,
     track: data.track,
     alreadyJoinedName,
+    rejoinPlayerId,
+    rejoinIsHost,
+    roomCreatedAt: data.createdAt ?? 0,
   };
+}
+
+/**
+ * Automatically resume a host (PRIZE monitor-only or FRIEND playing) or previously
+ * joined player without asking for their name or blocking on "room penuh".
+ */
+export async function tryResumeRoomSession(
+  codeRaw: string,
+  savedSession: SavedRoomSession | null,
+  deviceId: string
+): Promise<{
+  room: RoomState;
+  playerId: string;
+  isHost: boolean;
+  playerName: string;
+} | null> {
+  const code = codeRaw.trim().toLowerCase().replace(/[^a-z0-9]/g, '').slice(0, 32);
+  if (!code) return null;
+
+  let roomSnap;
+  try {
+    roomSnap = await getDoc(doc(db, 'rooms', code));
+  } catch {
+    return null;
+  }
+  if (!roomSnap.exists()) {
+    if (savedSession) removeRoomSession(code);
+    return null;
+  }
+
+  const roomDoc = roomSnap.data() as RoomDoc;
+
+  // Guard against recycled room slugs (old deleted room vs new room on same code)
+  const validSaved =
+    savedSession &&
+    (savedSession.roomCreatedAt === 0 || savedSession.roomCreatedAt === roomDoc.createdAt)
+      ? savedSession
+      : null;
+
+  if (savedSession && !validSaved) {
+    removeRoomSession(code);
+  }
+
+  // Fast path: returning Host (works even if room is FULL, PLAYING, or PRIZE monitor-only!)
+  if (validSaved && validSaved.playerId === roomDoc.hostId) {
+    try {
+      const playersSnap = await getDocs(
+        query(collection(db, 'rooms', code, 'players'), limit(60))
+      );
+      const players = playersSnap.docs.map((d) => d.data() as PlayerState);
+      return {
+        room: toRoomState(roomDoc, players),
+        playerId: roomDoc.hostId,
+        isHost: true,
+        playerName: roomDoc.hostName || validSaved.playerName || 'Host',
+      };
+    } catch {
+      return null;
+    }
+  }
+
+  // Check candidate playerId from saved session or Firestore device claim
+  let candidateId = validSaved?.playerId || '';
+  let candidateName = validSaved?.playerName || '';
+  const cleanDeviceId = deviceId.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 80);
+
+  if (!candidateId && cleanDeviceId) {
+    try {
+      const claimSnap = await getDoc(doc(db, 'rooms', code, 'devices', cleanDeviceId));
+      if (claimSnap.exists()) {
+        const claim = claimSnap.data() as {
+          playerId?: string;
+          playerName?: string;
+          claimedAt?: number;
+        };
+        if ((claim.claimedAt ?? 0) >= (roomDoc.createdAt ?? 0) && claim.playerId) {
+          candidateId = claim.playerId;
+          candidateName = claim.playerName || '';
+        }
+      }
+    } catch {
+      return null;
+    }
+  }
+
+  if (!candidateId) return null;
+
+  try {
+    const playersSnap = await getDocs(
+      query(collection(db, 'rooms', code, 'players'), limit(60))
+    );
+    const players = playersSnap.docs.map((d) => d.data() as PlayerState);
+    if (candidateId === roomDoc.hostId) {
+      return {
+        room: toRoomState(roomDoc, players),
+        playerId: roomDoc.hostId,
+        isHost: true,
+        playerName: roomDoc.hostName || candidateName || 'Host',
+      };
+    }
+    const matched = players.find((p) => p.id === candidateId);
+    if (!matched) {
+      if (validSaved) removeRoomSession(code);
+      return null;
+    }
+    return {
+      room: toRoomState(roomDoc, players),
+      playerId: matched.id,
+      isHost: Boolean(matched.isHost || matched.id === roomDoc.hostId),
+      playerName: matched.name || candidateName,
+    };
+  } catch {
+    return null;
+  }
 }
 
 export class JoinRoomError extends Error {
@@ -568,63 +714,121 @@ export async function joinRoomInFirestore(params: {
     throw new JoinRoomError(`Room sudah penuh (maksimal ${roomDoc.maxPlayers} peserta)!`);
   }
 
-  const finalName = makeUniqueName(
-    existingPlayers.map((p) => p.name),
-    desiredName
-  );
   const playerId = makeId('p');
-  const colorPick = PLAYER_COLORS[existingPlayers.length % PLAYER_COLORS.length];
-  const now = Date.now();
+  const playerRef = doc(db, 'rooms', code, 'players', playerId);
 
-  const newPlayer: PlayerState = {
-    id: playerId,
-    name: finalName,
-    color: colorPick.body,
-    accentColor: colorPick.accent,
-    isHost: false,
-    isBot: false,
-    connected: true,
-    readyAudio: false,
-    alive: true,
-    chairIndex: null,
-    eliminatedRound: null,
-    winnerRank: null,
-    joinedAt: now,
-    orbitAngleOffset: existingPlayers.length * 0.5,
-  };
+  let committedRoomDoc: RoomDoc = roomDoc;
+  let committedPlayer: PlayerState | null = null;
 
-  for (let attempt = 0; attempt < 3; attempt++) {
+  for (let attempt = 0; attempt < 4; attempt++) {
     try {
-      const batch = writeBatch(db);
-      batch.set(doc(db, 'rooms', code, 'players', playerId), newPlayer);
-      batch.set(deviceRef, {
-        playerId,
-        playerName: finalName,
-        claimedAt: now + attempt,
+      const txResult = await runTransaction(db, async (tx) => {
+        const latestRoomSnap = await tx.get(roomRef);
+        if (!latestRoomSnap.exists()) {
+          throw new JoinRoomError('Room tidak ditemukan. Cek lagi link/kodenya!');
+        }
+        const latestRoom = latestRoomSnap.data() as RoomDoc;
+        if (latestRoom.phase === 'FINISHED') {
+          throw new JoinRoomError('ROOM SUDAH SELESAI', { finished: true });
+        }
+
+        // Enforce 1 device = 1 name per room atomically
+        const latestDeviceSnap = await tx.get(deviceRef);
+        if (latestDeviceSnap.exists()) {
+          const claim = latestDeviceSnap.data() as {
+            playerId: string;
+            playerName: string;
+            claimedAt?: number;
+          };
+          if ((claim.claimedAt ?? 0) >= (latestRoom.createdAt ?? 0)) {
+            throw new JoinRoomError(
+              `Perangkat / HP ini sudah terdaftar sebagai "${claim.playerName}". 1 perangkat cuma bisa 1 nama!`,
+              {
+                existingSession: {
+                  room: toRoomState(latestRoom, existingPlayers),
+                  playerId: claim.playerId,
+                  playerName: claim.playerName,
+                },
+              }
+            );
+          }
+        }
+
+        if (latestRoom.registrationClosed || latestRoom.phase !== 'LOBBY') {
+          throw new JoinRoomError('Yah telat! Pendaftaran room ini sudah ditutup.');
+        }
+
+        const currentCount = Math.max(0, latestRoom.playerCount ?? 0);
+        const cap = Math.min(50, Math.max(2, latestRoom.maxPlayers ?? 12));
+        if (currentCount >= cap) {
+          throw new JoinRoomError(`Room sudah penuh (maksimal ${latestRoom.maxPlayers} peserta)!`);
+        }
+
+        const finalName = makeUniqueName(
+          existingPlayers.map((p) => p.name),
+          desiredName
+        );
+        const colorPick = PLAYER_COLORS[currentCount % PLAYER_COLORS.length];
+        const now = Date.now();
+        const newPlayer: PlayerState = {
+          id: playerId,
+          name: finalName,
+          color: colorPick.body,
+          accentColor: colorPick.accent,
+          isHost: false,
+          isBot: false,
+          connected: true,
+          readyAudio: false,
+          alive: true,
+          chairIndex: null,
+          eliminatedRound: null,
+          winnerRank: null,
+          joinedAt: now,
+          orbitAngleOffset: currentCount * 0.5,
+        };
+
+        tx.set(playerRef, newPlayer);
+        tx.set(deviceRef, {
+          playerId,
+          playerName: finalName,
+          claimedAt: now,
+        });
+        tx.update(roomRef, {
+          playerCount: currentCount + 1,
+          lastEventMessage: `${finalName} baru masuk ruangan!`,
+          updatedAt: now,
+        });
+
+        return {
+          roomDoc: {
+            ...latestRoom,
+            playerCount: currentCount + 1,
+            lastEventMessage: `${finalName} baru masuk ruangan!`,
+            updatedAt: now,
+          } as RoomDoc,
+          newPlayer,
+        };
       });
-      batch.update(roomRef, {
-        playerCount: increment(1),
-        lastEventMessage: `${finalName} baru masuk ruangan!`,
-        updatedAt: now + attempt,
-      });
-      await batch.commit();
+
+      committedRoomDoc = txResult.roomDoc;
+      committedPlayer = txResult.newPlayer;
       break;
     } catch (err) {
-      if (attempt < 2 && isRetryableFirestoreError(err)) {
-        await sleep(90 * (attempt + 1) + Math.floor(Math.random() * 80));
+      if (err instanceof JoinRoomError) throw err;
+      if (attempt < 3 && isRetryableFirestoreError(err)) {
+        await sleep(90 * (attempt + 1) + Math.floor(Math.random() * 100));
         continue;
       }
       handleFirestoreError(err, OperationType.WRITE, `rooms/${code}/players/${playerId}`);
     }
   }
 
-  const nextRoomDoc: RoomDoc = {
-    ...roomDoc,
-    playerCount: existingPlayers.length + 1,
-    lastEventMessage: `${finalName} baru masuk ruangan!`,
-    updatedAt: now,
-  };
-  return { room: toRoomState(nextRoomDoc, [...existingPlayers, newPlayer]), playerId };
+  if (!committedPlayer) {
+    throw new JoinRoomError('Server sedang ramai. Coba masuk sekali lagi ya!');
+  }
+
+  const mergedPlayers = [...existingPlayers.filter((p) => p.id !== committedPlayer.id), committedPlayer];
+  return { room: toRoomState(committedRoomDoc, mergedPlayers), playerId };
 }
 
 // =========================================================================
@@ -865,69 +1069,81 @@ export async function hostStartMatch(
   forceAllConnected = true
 ): Promise<{ started: boolean; message?: string }> {
   const roomRef = doc(db, 'rooms', code);
-  const [roomSnap, playersSnap] = await Promise.all([
-    getDoc(roomRef),
-    getDocs(query(collection(db, 'rooms', code, 'players'), limit(60))),
-  ]);
-  if (!roomSnap.exists()) return { started: false };
-  const roomDoc = roomSnap.data() as RoomDoc;
-  if (roomDoc.phase !== 'LOBBY' && roomDoc.phase !== 'WAITING_READY') {
-    return { started: false };
+
+  for (let attempt = 0; attempt < 3; attempt++) {
+    try {
+      const [roomSnap, playersSnap] = await Promise.all([
+        getDoc(roomRef),
+        getDocs(query(collection(db, 'rooms', code, 'players'), limit(60))),
+      ]);
+      if (!roomSnap.exists()) return { started: false };
+      const roomDoc = roomSnap.data() as RoomDoc;
+      if (roomDoc.phase !== 'LOBBY' && roomDoc.phase !== 'WAITING_READY') {
+        return { started: false };
+      }
+
+      const players = playersSnap.docs.map((d) => d.data() as PlayerState);
+      const minPlayers = getMinPlayersToStart(roomDoc.winnerCount);
+      const participants = forceAllConnected
+        ? players.filter((p) => p.connected)
+        : players.filter((p) => p.connected && p.readyAudio);
+
+      if (participants.length < minPlayers) {
+        const msg = `Pemain kurang, butuh minimal ${minPlayers} pemain untuk ${roomDoc.winnerCount} pemenang`;
+        await updateDoc(roomRef, {
+          registrationClosed: false,
+          phase: 'LOBBY',
+          lastEventMessage: msg,
+          updatedAt: Date.now(),
+        });
+        return { started: false, message: msg };
+      }
+
+      const now = Date.now();
+      const effectiveWinnerCount = Math.min(roomDoc.winnerCount, participants.length);
+      const chairCount = Math.max(1, participants.length - 1);
+      const isWinnerZone = participants.length <= effectiveWinnerCount;
+
+      const batch = writeBatch(db);
+      for (const p of players) {
+        const isIn = forceAllConnected ? p.connected : p.connected && p.readyAudio;
+        batch.update(doc(db, 'rooms', code, 'players', p.id), {
+          alive: isIn,
+          readyAudio: isIn && forceAllConnected ? true : p.readyAudio,
+          chairIndex: null,
+          eliminatedRound: null,
+          winnerRank: null,
+        });
+      }
+      batch.update(roomRef, {
+        registrationClosed: true,
+        effectiveWinnerCount,
+        round: 1,
+        trackOffsetSec: 0,
+        isWinnerZone,
+        chairs: createChairs(chairCount),
+        phase: 'ROUND_INTRO',
+        musicStartAt: null,
+        musicStopAt: null,
+        grabDeadlineAt: null,
+        roundIntroEndsAt: now + ROUND_INTRO_MS,
+        roundResultEndsAt: null,
+        lastEliminatedIds: [],
+        lastEliminatedNames: [],
+        lastEventMessage: isWinnerZone ? 'RONDE PENENTUAN JUARA!' : `RONDE 1 · ${chairCount} KURSI`,
+        updatedAt: now,
+      });
+      await batch.commit();
+      return { started: true };
+    } catch (err) {
+      if (attempt < 2 && isRetryableFirestoreError(err)) {
+        await sleep(160 * (attempt + 1) + Math.floor(Math.random() * 120));
+        continue;
+      }
+      throw err;
+    }
   }
-
-  const players = playersSnap.docs.map((d) => d.data() as PlayerState);
-  const minPlayers = getMinPlayersToStart(roomDoc.winnerCount);
-  const participants = forceAllConnected
-    ? players.filter((p) => p.connected)
-    : players.filter((p) => p.connected && p.readyAudio);
-
-  if (participants.length < minPlayers) {
-    const msg = `Pemain kurang, butuh minimal ${minPlayers} pemain untuk ${roomDoc.winnerCount} pemenang`;
-    await updateDoc(roomRef, {
-      registrationClosed: false,
-      phase: 'LOBBY',
-      lastEventMessage: msg,
-      updatedAt: Date.now(),
-    });
-    return { started: false, message: msg };
-  }
-
-  const now = Date.now();
-  const effectiveWinnerCount = Math.min(roomDoc.winnerCount, participants.length);
-  const chairCount = Math.max(1, participants.length - 1);
-  const isWinnerZone = participants.length <= effectiveWinnerCount;
-
-  const batch = writeBatch(db);
-  for (const p of players) {
-    const isIn = forceAllConnected ? p.connected : p.connected && p.readyAudio;
-    batch.update(doc(db, 'rooms', code, 'players', p.id), {
-      alive: isIn,
-      readyAudio: isIn && forceAllConnected ? true : p.readyAudio,
-      chairIndex: null,
-      eliminatedRound: null,
-      winnerRank: null,
-    });
-  }
-  batch.update(roomRef, {
-    registrationClosed: true,
-    effectiveWinnerCount,
-    round: 1,
-    trackOffsetSec: 0,
-    isWinnerZone,
-    chairs: createChairs(chairCount),
-    phase: 'ROUND_INTRO',
-    musicStartAt: null,
-    musicStopAt: null,
-    grabDeadlineAt: null,
-    roundIntroEndsAt: now + ROUND_INTRO_MS,
-    roundResultEndsAt: null,
-    lastEliminatedIds: [],
-    lastEliminatedNames: [],
-    lastEventMessage: isWinnerZone ? 'RONDE PENENTUAN JUARA!' : `RONDE 1 · ${chairCount} KURSI`,
-    updatedAt: now,
-  });
-  await batch.commit();
-  return { started: true };
+  return { started: false, message: 'Server sedang sibuk. Coba pencet START lagi ya!' };
 }
 
 export async function hostStartMusicPhase(code: string): Promise<void> {
