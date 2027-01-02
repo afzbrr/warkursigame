@@ -38,29 +38,38 @@ function applyStickmanPose(
   const t = elapsed + rig.phaseOffset;
   if (pose === 'sit') {
     rig.setEliminated(false);
-    rig.bodyGroup.position.y = -0.14;
-    rig.leftLeg.rotation.x = -Math.PI * 0.45;
-    rig.rightLeg.rotation.x = -Math.PI * 0.45;
+    rig.bodyGroup.position.y = 0.0;
+    rig.leftLeg.rotation.x = -Math.PI * 0.46;
+    rig.rightLeg.rotation.x = -Math.PI * 0.46;
     rig.leftArm.rotation.x = -0.35 + Math.sin(t * 2.6) * 0.08;
     rig.rightArm.rotation.x = -0.35 + Math.sin(t * 2.6 + Math.PI) * 0.08;
+    rig.leftArm.rotation.z = 0.14;
+    rig.rightArm.rotation.z = -0.14;
     rig.headGroup.rotation.z = Math.sin(t * 2.1) * 0.06;
+    rig.headGroup.rotation.x = 0.03;
   } else if (pose === 'dance') {
     rig.setEliminated(false);
     const step = Math.sin(t * 9.0);
-    rig.bodyGroup.position.y = Math.abs(step) * 0.12;
-    rig.leftLeg.rotation.x = step * 0.52;
-    rig.rightLeg.rotation.x = -step * 0.52;
-    rig.leftArm.rotation.x = -step * 0.65;
-    rig.rightArm.rotation.x = step * 0.65;
-    rig.headGroup.rotation.z = Math.sin(t * 4.5) * 0.09;
+    rig.bodyGroup.position.y = Math.abs(step) * 0.14;
+    rig.leftLeg.rotation.x = step * 0.56;
+    rig.rightLeg.rotation.x = -step * 0.56;
+    rig.leftArm.rotation.x = -step * 0.72;
+    rig.rightArm.rotation.x = step * 0.72;
+    rig.leftArm.rotation.z = 0.18 + Math.abs(step) * 0.14;
+    rig.rightArm.rotation.z = -(0.18 + Math.abs(step) * 0.14);
+    rig.headGroup.rotation.z = Math.sin(t * 4.5) * 0.1;
+    rig.headGroup.rotation.x = Math.abs(step) * 0.06;
   } else if (pose === 'eliminated') {
     rig.setEliminated(true);
     rig.bodyGroup.position.y = 0;
     rig.leftLeg.rotation.x = 0;
     rig.rightLeg.rotation.x = 0;
-    rig.leftArm.rotation.x = 0.2;
-    rig.rightArm.rotation.x = 0.2;
-    rig.headGroup.rotation.z = 0.15;
+    rig.leftArm.rotation.x = 0.22;
+    rig.rightArm.rotation.x = 0.22;
+    rig.leftArm.rotation.z = 0.06;
+    rig.rightArm.rotation.z = -0.06;
+    rig.headGroup.rotation.z = 0.16;
+    rig.headGroup.rotation.x = 0.14;
   } else {
     rig.setEliminated(false);
     rig.bodyGroup.position.y = Math.sin(t * 3.0) * 0.03;
@@ -68,7 +77,10 @@ function applyStickmanPose(
     rig.rightLeg.rotation.x = 0;
     rig.leftArm.rotation.x = Math.sin(t * 2.2) * 0.12;
     rig.rightArm.rotation.x = -Math.sin(t * 2.2) * 0.12;
-    rig.headGroup.rotation.z = Math.sin(t * 1.6) * 0.04;
+    rig.leftArm.rotation.z = 0.1;
+    rig.rightArm.rotation.z = -0.1;
+    rig.headGroup.rotation.z = Math.sin(t * 1.6) * 0.05;
+    rig.headGroup.rotation.x = 0;
   }
 }
 
@@ -253,7 +265,7 @@ export function WarKursi3DRoom({
     }
 
     const camera = new THREE.PerspectiveCamera(62, initialW / initialH, 0.1, 60);
-    camera.position.set(0, 3.2, 6.4);
+    camera.position.set(0, 3.55, 7.25);
     _camLookCurrent.set(0, 0.85, 0);
     camera.lookAt(_camLookCurrent);
 
@@ -951,21 +963,21 @@ export function WarKursi3DRoom({
 
       if (curFinished) {
         const pan = elapsed * 0.25;
-        _camTargetPos.set(Math.sin(pan) * 2.2, 3.4, Math.cos(pan) * 6.5);
+        _camTargetPos.set(Math.sin(pan) * 2.4, 3.65, Math.cos(pan) * 7.2);
         _camLookTarget.set(0, 1.0, 0);
         posLambda = 2.4;
       } else if (curLobby) {
-        _camTargetPos.set(Math.sin(elapsed * 0.3) * 0.55, 3.15, targetChairCount === 0 ? 6.45 : 6.25);
-        _camLookTarget.set(0, 1.05, -1.4);
+        _camTargetPos.set(Math.sin(elapsed * 0.3) * 0.55, 3.45, targetChairCount === 0 ? 7.3 : 7.15);
+        _camLookTarget.set(0, 1.0, -1.2);
       } else if (isCurMonitorHost) {
         // Elevated wide broadcast overview so room creator can monitor all players & chairs
         const pan = elapsed * 0.16;
-        _camTargetPos.set(Math.sin(pan) * 2.6, 4.45, Math.cos(pan) * 6.65);
-        _camLookTarget.set(0, 0.55, 0);
+        _camTargetPos.set(Math.sin(pan) * 2.8, 4.75, Math.cos(pan) * 7.35);
+        _camLookTarget.set(0, 0.6, 0);
         posLambda = 2.8;
         lookLambda = 3.6;
       } else if (selfPlayerObj && !selfPlayerObj.alive) {
-        _camTargetPos.set(Math.sin(elapsed * 0.18) * 1.4, 3.15, 6.35);
+        _camTargetPos.set(Math.sin(elapsed * 0.18) * 1.4, 3.5, 7.25);
         _camLookTarget.set(0, 0.85, 0);
         posLambda = 3.0;
       } else if (selfChairIdx !== null && chairRigs[selfChairIdx]?.group.visible) {
@@ -977,15 +989,15 @@ export function WarKursi3DRoom({
         posLambda = 9.5;
         lookLambda = 9.0;
       } else if (curGrab) {
-        const r = Math.min(6.55, chairRingRadius + 4.95);
-        _camTargetPos.set(Math.cos(orbitAngle) * r, 3.65, Math.sin(orbitAngle) * r);
-        _camLookTarget.set(0, 0.55, 0);
+        const r = Math.min(7.4, chairRingRadius + 6.0);
+        _camTargetPos.set(Math.cos(orbitAngle) * r, 4.05, Math.sin(orbitAngle) * r);
+        _camLookTarget.set(0, 0.6, 0);
         posLambda = 14.0;
         lookLambda = 12.0;
       } else {
-        const r = Math.min(6.75, chairRingRadius + 5.2);
+        const r = Math.min(7.4, chairRingRadius + 6.05);
         const bob = curMusic ? Math.abs(Math.sin(elapsed * 6.0)) * 0.1 : 0;
-        _camTargetPos.set(Math.cos(orbitAngle) * r, 3.25 + bob, Math.sin(orbitAngle) * r);
+        _camTargetPos.set(Math.cos(orbitAngle) * r, 3.65 + bob, Math.sin(orbitAngle) * r);
         _camLookTarget.set(0, 0.72, 0);
         posLambda = curMusic ? 10.0 : 4.2;
       }
